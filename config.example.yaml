@@ -1,0 +1,35 @@
+index:
+  database: ~/.local/share/indexery/index.db
+  cache_mb: 0 # OS-managed; positive values are reserved, not a memory cap.
+
+volumes:
+  - path: /
+    # filesystem is detected when omitted.
+    scanner: auto # default; mft must be selected explicitly.
+    monitor: fanotify # default; scheduled is also accepted.
+    cross_mounts: false
+    exclude:
+      - /proc
+      - /sys
+      - /dev
+      - /run
+      - /tmp
+      - /mnt
+      - /media
+
+  - path: /mnt/D
+    scanner: mft
+
+  - path: /mnt/G
+    scanner: mft
+
+  - path: /mnt/Drive1
+
+  - path: /mnt/Drive2
+
+  - path: /mnt/Thicc32
+    scanner: directory
+    monitor: scheduled
+    interval: 48h
+    workers: 1
+    skip_if_unmounted: true
