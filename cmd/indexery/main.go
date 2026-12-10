@@ -1,13 +1,18 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
+	"syscall"
 
 	"github.com/nasoooor29/everythingy/internal/config"
+	"github.com/nasoooor29/everythingy/internal/indexer"
+	"github.com/nasoooor29/everythingy/internal/search"
 	"github.com/nasoooor29/everythingy/internal/store"
 )
 
@@ -21,6 +26,8 @@ func main() {
 func run(args []string, stdout, stderr io.Writer) error {
 	flags := flag.NewFlagSet("indexery", flag.ContinueOnError)
 	flags.SetOutput(stderr)
+	query := flags.String("search", "", "search filenames containing text")
+	once := flags.Bool("once", false, "scan once and exit")
 	path := flags.String("config", "", "YAML config path (default: user config directory/indexery/config.yaml)")
 	if err := flags.Parse(args); err != nil {
 		if err == flag.ErrHelp {
@@ -50,6 +57,15 @@ func run(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
+	searchRequested := false
+	flags.Visit(func(f *flag.Flag) {
+		if f.Name == "search" {
+			searchRequested = true
+		}
+	})
+	if searchRequested {
+		return search.Search(c.Index.Database, *query, func(path string) error { _, err := fmt.Fprintln(stdout, path); return err })
+	}
 	if c.Index.CacheMB > 0 {
 		fmt.Fprintln(stderr, "warning: cache_mb is reserved; LMDB caching is currently managed by the OS")
 	}
@@ -69,9 +85,22 @@ func run(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if err := env.Close(); err != nil {
-		return fmt.Errorf("close LMDB: %w", err)
+	defer env.Close()
+	index, err := indexer.New(env, c, !*once)
+	if err != nil {
+		return err
 	}
-	fmt.Fprintf(stdout, "configuration valid; opened and closed LMDB at %s\n", c.Index.Database)
+	defer index.Close()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if *once {
+		err = index.Scan(ctx)
+	} else {
+		err = index.Run(ctx)
+	}
+	if err != nil {
+		return err
+	}
+	fmt.Fprintln(stdout, "indexing stopped")
 	return nil
 }

@@ -31,9 +31,9 @@ performance targets.
 
 ## Status
 
-The Linux CLI loads and validates YAML configuration, reports volume filesystems,
-and opens and closes an LMDB store. Scanning, monitoring, search, and benchmarks
-are not implemented yet. The performance figures above remain requirements,
+The Linux CLI scans configured volumes into LMDB and reconciles them after
+filesystem notifications or scheduled intervals. Filename substring search is
+available from the CLI. The performance figures above remain requirements,
 not measured results.
 
 ## Build and run
@@ -43,6 +43,10 @@ Install Go and a C compiler (LMDB is bundled with its Go binding and uses cgo).
 ```sh
 go build -o bin/indexery ./cmd/indexery
 ./bin/indexery -config "$PWD/config.example.yaml"
+# Or scan once and exit:
+./bin/indexery -once -config "$PWD/config.example.yaml"
+# Search indexed filenames (case-insensitive):
+./bin/indexery -search config
 go test ./...
 ```
 
@@ -86,13 +90,53 @@ are rejected. Nested roots are allowed.
 | `workers` | `1` when omitted or zero; negative values are rejected. |
 | `skip_if_unmounted` | `false`. |
 
-Scanner and monitor settings are parsed and stored only; no traversal, mount
-skipping, event subscription, or scheduling occurs yet. Filesystem detection
-reports the kernel's name (for example `ntfs3` or `fuseblk`) without guessing a
-scanner. Shared record, search, and progress types will be introduced with their
-first consumers.
+`auto` and `directory` use directory traversal; `mft` currently returns an error.
+On Linux the `fanotify` setting currently uses recursive inotify watches; watch
+limits or permissions can prevent monitoring, in which case the process reports
+an error. The index is reconciled on startup and after notifications (including
+queue overflow). Scheduled volumes are reconciled at their configured interval.
+Every notification currently triggers a full reconciliation, and events on a
+busy tree can therefore cause substantial work. `cross_mounts: false` excludes
+nested mount points; `skip_if_unmounted` retains the previous index for a root
+that is not a mount point. Excluded paths and the database and lock files are not
+indexed. Symlinks are indexed but not followed. The process exits on traversal or
+watch errors instead of treating inaccessible files as deleted.
+
+Filesystem detection reports the kernel's name (for example `ntfs3` or
+`fuseblk`) without guessing a scanner.
 
 The LMDB database is a file at `index.database`, with an adjacent `-lock` file.
 New database files use mode `0600` and new directories use `0700`. The initial
 map size is 1 GiB of virtual address space, not a RAM reservation or memory cap;
-growth handling belongs to the indexing implementation.
+the indexer grows it when needed.
+
+## Indexing benchmarks
+
+Run `go test ./internal/indexer -run '^$' -bench 'Benchmark(Traversal|Scan|Write)$'`
+to measure directory traversal, a complete traversal plus durable LMDB writes,
+and batched LMDB writes separately. On an AMD Ryzen 7 7700, a warm-cache run
+with 10,000 empty files took 2.83 ms for single-threaded traversal and 10.70 ms
+for a full scan with four workers. A transaction writing 1,000 existing paths
+took 0.232 ms. These microbenchmarks do not measure cold-cache behavior or peak
+RSS, and do not establish the five-million-file performance target.
+
+For a repeatable query baseline against an existing index, run:
+
+```sh
+INDEXERY_LOAD_DATABASE="$HOME/.local/share/indexery/index.db" \
+  go test ./internal/indexer -run '^TestQueryLoad$' -count=1 -v
+```
+
+The opt-in test runs 30 filename substring queries using the same search path as
+the CLI. It reports median, p95 and maximum latency, total CPU time, average
+CPU use as a percentage of one core, and peak process RSS. The process RSS peak
+covers snapshot preparation too; repeated queries generally use warm caches.
+This does not benchmark result sorting or concurrent users.
+
+Search builds a private `index.db-search` snapshot beside the LMDB file on the
+first query and refreshes it when the index changes. Snapshot preparation scans
+LMDB once; subsequent searches stream the snapshot with bounded buffers instead
+of mapping the whole database. The snapshot occupies extra disk space and Linux
+may cache its pages outside the process RSS. Each search is still a linear scan,
+and a refresh is needed after index changes. Search output follows index order;
+sorting and an accelerated search index remain future work.
