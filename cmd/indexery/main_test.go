@@ -73,3 +73,32 @@ func TestRunCreatesMissingConfig(t *testing.T) {
 		})
 	}
 }
+
+func TestSearchCLI(t *testing.T) {
+	dir := t.TempDir()
+	root := filepath.Join(dir, "files")
+	if err := os.Mkdir(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(root, "My_Config.txt")
+	if err := os.WriteFile(file, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	database := filepath.Join(dir, "index.db")
+	path := filepath.Join(dir, "config.yaml")
+	input := fmt.Sprintf("index:\n  database: %q\nvolumes:\n  - path: %q\n", database, root)
+	if err := os.WriteFile(path, []byte(input), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var output bytes.Buffer
+	if err := run([]string{"-once", "-config", path}, &output, &output); err != nil {
+		t.Fatal(err)
+	}
+	output.Reset()
+	if err := run([]string{"-config", path, "-search", "config"}, &output, &output); err != nil {
+		t.Fatal(err)
+	}
+	if got := output.String(); got != file+"\n" {
+		t.Fatalf("unexpected results: %q", got)
+	}
+}

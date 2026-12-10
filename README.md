@@ -32,8 +32,9 @@ performance targets.
 ## Status
 
 The Linux CLI scans configured volumes into LMDB and reconciles them after
-filesystem notifications or scheduled intervals. Search is not implemented yet.
-The performance figures above remain requirements, not measured results.
+filesystem notifications or scheduled intervals. Filename substring search is
+available from the CLI. The performance figures above remain requirements,
+not measured results.
 
 ## Build and run
 
@@ -44,6 +45,8 @@ go build -o bin/indexery ./cmd/indexery
 ./bin/indexery -config "$PWD/config.example.yaml"
 # Or scan once and exit:
 ./bin/indexery -once -config "$PWD/config.example.yaml"
+# Search indexed filenames (case-insensitive):
+./bin/indexery -search config
 go test ./...
 ```
 
@@ -116,3 +119,24 @@ with 10,000 empty files took 2.83 ms for single-threaded traversal and 10.70 ms
 for a full scan with four workers. A transaction writing 1,000 existing paths
 took 0.232 ms. These microbenchmarks do not measure cold-cache behavior or peak
 RSS, and do not establish the five-million-file performance target.
+
+For a repeatable query baseline against an existing index, run:
+
+```sh
+INDEXERY_LOAD_DATABASE="$HOME/.local/share/indexery/index.db" \
+  go test ./internal/indexer -run '^TestQueryLoad$' -count=1 -v
+```
+
+The opt-in test runs 30 filename substring queries using the same search path as
+the CLI. It reports median, p95 and maximum latency, total CPU time, average
+CPU use as a percentage of one core, and peak process RSS. The process RSS peak
+covers snapshot preparation too; repeated queries generally use warm caches.
+This does not benchmark result sorting or concurrent users.
+
+Search builds a private `index.db-search` snapshot beside the LMDB file on the
+first query and refreshes it when the index changes. Snapshot preparation scans
+LMDB once; subsequent searches stream the snapshot with bounded buffers instead
+of mapping the whole database. The snapshot occupies extra disk space and Linux
+may cache its pages outside the process RSS. Each search is still a linear scan,
+and a refresh is needed after index changes. Search output follows index order;
+sorting and an accelerated search index remain future work.

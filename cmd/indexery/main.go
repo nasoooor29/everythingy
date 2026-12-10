@@ -12,6 +12,7 @@ import (
 
 	"github.com/nasoooor29/everythingy/internal/config"
 	"github.com/nasoooor29/everythingy/internal/indexer"
+	"github.com/nasoooor29/everythingy/internal/search"
 	"github.com/nasoooor29/everythingy/internal/store"
 )
 
@@ -25,6 +26,7 @@ func main() {
 func run(args []string, stdout, stderr io.Writer) error {
 	flags := flag.NewFlagSet("indexery", flag.ContinueOnError)
 	flags.SetOutput(stderr)
+	query := flags.String("search", "", "search filenames containing text")
 	once := flags.Bool("once", false, "scan once and exit")
 	path := flags.String("config", "", "YAML config path (default: user config directory/indexery/config.yaml)")
 	if err := flags.Parse(args); err != nil {
@@ -54,6 +56,15 @@ func run(args []string, stdout, stderr io.Writer) error {
 	c, err := config.Load(*path)
 	if err != nil {
 		return err
+	}
+	searchRequested := false
+	flags.Visit(func(f *flag.Flag) {
+		if f.Name == "search" {
+			searchRequested = true
+		}
+	})
+	if searchRequested {
+		return search.Search(c.Index.Database, *query, func(path string) error { _, err := fmt.Fprintln(stdout, path); return err })
 	}
 	if c.Index.CacheMB > 0 {
 		fmt.Fprintln(stderr, "warning: cache_mb is reserved; LMDB caching is currently managed by the OS")

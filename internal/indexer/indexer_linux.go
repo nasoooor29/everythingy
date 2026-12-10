@@ -241,7 +241,7 @@ func (i *Indexer) readDir(dir string, v config.Volume, mounts map[string]bool) r
 	r := result{paths: []string{dir}}
 	for _, entry := range entries {
 		path := filepath.Join(dir, entry.Name())
-		if path == i.config.Index.Database || path == i.config.Index.Database+"-lock" {
+		if path == i.config.Index.Database || path == i.config.Index.Database+"-lock" || path == i.config.Index.Database+"-search" || strings.HasPrefix(path, i.config.Index.Database+"-search-tmp-") {
 			continue
 		}
 		excluded := false

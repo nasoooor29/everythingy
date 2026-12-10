@@ -252,3 +252,21 @@ func BenchmarkTraversal(b *testing.B) {
 	}
 	b.ReportMetric(10000, "files/op")
 }
+
+func TestSearchSnapshotFilesExcluded(t *testing.T) {
+	dir := t.TempDir()
+	db := filepath.Join(dir, "index.db")
+	for _, path := range []string{db, db + "-lock", db + "-search", db + "-search-tmp-test", filepath.Join(dir, "visible")} {
+		if err := os.WriteFile(path, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	idx := &Indexer{fd: -1, config: &config.Config{Index: config.Index{Database: db}}}
+	result := idx.readDir(dir, config.Volume{Path: dir}, nil)
+	if result.err != nil {
+		t.Fatal(result.err)
+	}
+	if len(result.paths) != 2 || !hasPath(result.paths, filepath.Join(dir, "visible")) {
+		t.Fatalf("unexpected paths: %v", result.paths)
+	}
+}
