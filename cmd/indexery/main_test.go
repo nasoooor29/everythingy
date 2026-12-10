@@ -1,0 +1,69 @@
+package main
+
+import (
+	"bytes"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestRun(t *testing.T) {
+	dir := t.TempDir()
+	path, database := filepath.Join(dir, "config.yaml"), filepath.Join(dir, "index.db")
+	input := fmt.Sprintf("index:\n  database: %q\nvolumes:\n  - path: %q\n", database, dir)
+	if err := os.WriteFile(path, []byte(input), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	if err := run([]string{"-config", path}, &stdout, &stderr); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(stdout.String(), "opened and closed LMDB") || stderr.Len() != 0 {
+		t.Fatalf("unexpected output: %s; stderr: %s", &stdout, &stderr)
+	}
+	if _, err := os.Stat(database); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestInvalidConfigDoesNotCreateDatabase(t *testing.T) {
+	dir := t.TempDir()
+	path, database := filepath.Join(dir, "config.yaml"), filepath.Join(dir, "index.db")
+	if err := os.WriteFile(path, []byte(fmt.Sprintf("index: {database: %q}\nvolumes: []\n", database)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var output bytes.Buffer
+	if err := run([]string{"-config", path}, &output, &output); err == nil {
+		t.Fatal("expected invalid config error")
+	}
+	if _, err := os.Stat(database); !os.IsNotExist(err) {
+		t.Fatalf("database should not exist: %v", err)
+	}
+}
+
+func TestRunCreatesMissingConfig(t *testing.T) {
+	for _, explicit := range []bool{false, true} {
+		t.Run(fmt.Sprintf("explicit=%t", explicit), func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+			path := filepath.Join(home, ".config", "indexery", "config.yaml")
+			var args []string
+			if explicit {
+				path = filepath.Join(home, "custom", "config.yaml")
+				args = []string{"-config", path}
+			}
+			var output bytes.Buffer
+			if err := run(args, &output, &output); err != nil {
+				t.Fatal(err)
+			}
+			for _, file := range []string{path, filepath.Join(home, ".local/share/indexery/index.db")} {
+				if _, err := os.Stat(file); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
+}
