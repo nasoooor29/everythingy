@@ -33,13 +33,19 @@ type Volume struct {
 	SkipIfUnmounted bool          `yaml:"skip_if_unmounted"`
 }
 
-// Load validates syntax and values without requiring the configured drives to be mounted.
+// Load creates a missing config, then validates it without requiring mounted drives.
 func Load(path string) (*Config, error) {
 	path, err := absolutePath(path)
 	if err != nil {
 		return nil, err
 	}
 	f, err := os.Open(path)
+	if os.IsNotExist(err) {
+		if err := createDefault(path); err != nil {
+			return nil, fmt.Errorf("create config: %w", err)
+		}
+		f, err = os.Open(path)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("open config: %w", err)
 	}
@@ -62,6 +68,47 @@ func Load(path string) (*Config, error) {
 	}
 	return c, nil
 }
+
+func createDefault(path string) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return err
+	}
+	// Exclusive creation preserves a config created by another process meanwhile.
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if os.IsExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	_, writeErr := io.WriteString(f, defaultConfig)
+	closeErr := f.Close()
+	if writeErr != nil {
+		return writeErr
+	}
+	return closeErr
+}
+
+const defaultConfig = `# Add your mounted drives as additional volumes.
+index:
+  database: ~/.local/share/indexery/index.db
+  cache_mb: 0
+
+volumes:
+  - path: /
+    # Filesystem is detected automatically.
+    scanner: auto
+    monitor: fanotify
+    cross_mounts: false
+    exclude:
+      - /proc
+      - /sys
+      - /dev
+      - /run
+      - /tmp
+      - /mnt
+      - /media
+`
 
 func (c *Config) validate() error {
 	var err error

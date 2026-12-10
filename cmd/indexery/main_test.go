@@ -42,3 +42,28 @@ func TestInvalidConfigDoesNotCreateDatabase(t *testing.T) {
 		t.Fatalf("database should not exist: %v", err)
 	}
 }
+
+func TestRunCreatesMissingConfig(t *testing.T) {
+	for _, explicit := range []bool{false, true} {
+		t.Run(fmt.Sprintf("explicit=%t", explicit), func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+			path := filepath.Join(home, ".config", "indexery", "config.yaml")
+			var args []string
+			if explicit {
+				path = filepath.Join(home, "custom", "config.yaml")
+				args = []string{"-config", path}
+			}
+			var output bytes.Buffer
+			if err := run(args, &output, &output); err != nil {
+				t.Fatal(err)
+			}
+			for _, file := range []string{path, filepath.Join(home, ".local/share/indexery/index.db")} {
+				if _, err := os.Stat(file); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
+}

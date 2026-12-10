@@ -49,8 +49,13 @@ go test ./...
 Write your own config using [config.example.yaml](config.example.yaml) as a
 reference. Without `-config`, the CLI reads
 `$XDG_CONFIG_HOME/indexery/config.yaml`, or `~/.config/indexery/config.yaml`.
-It does not create a config or discover volumes for you. Running the CLI creates
-the configured database and parent directories if necessary.
+A missing config is created automatically at the default location or the path
+passed to `-config`, including its parent directories. It starts with `/` as the
+only volume, `scanner: auto`, `monitor: fanotify`, and exclusions for virtual,
+temporary, and external mount directories. Add your own drives as needed;
+volumes are not discovered automatically. Existing configs are never overwritten,
+including invalid ones. Running the CLI then creates the configured database and
+parent directories if necessary.
 
 ## Configuration
 

@@ -33,6 +33,50 @@ func TestDefaults(t *testing.T) {
 	}
 }
 
+func TestLoadCreatesMissingConfig(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	path := filepath.Join(home, "nested", "config.yaml")
+	c, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.Volumes) != 1 || c.Volumes[0].Path != "/" || c.Volumes[0].Scanner != "auto" || c.Volumes[0].Monitor != "fanotify" || len(c.Volumes[0].Exclude) != 7 {
+		t.Fatalf("unexpected generated volumes: %+v", c.Volumes)
+	}
+	if c.Index.Database != filepath.Join(home, ".local/share/indexery/index.db") {
+		t.Fatalf("unexpected database: %s", c.Index.Database)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0600 {
+		t.Fatalf("config permissions: %v", info.Mode())
+	}
+}
+
+func TestLoadPreservesExistingConfig(t *testing.T) {
+	for _, input := range []string{
+		"index: {database: /tmp/custom.db}\nvolumes: [{path: /custom}]\n",
+		"invalid YAML: [",
+		"",
+	} {
+		path := filepath.Join(t.TempDir(), "config.yaml")
+		if err := os.WriteFile(path, []byte(input), 0600); err != nil {
+			t.Fatal(err)
+		}
+		_, _ = Load(path)
+		if err := createDefault(path); err != nil {
+			t.Fatal(err)
+		}
+		got, err := os.ReadFile(path)
+		if err != nil || string(got) != input {
+			t.Fatalf("existing config changed: %q, %v", got, err)
+		}
+	}
+}
+
 func TestExample(t *testing.T) {
 	path, err := filepath.Abs("../../config.example.yaml")
 	if err != nil {
