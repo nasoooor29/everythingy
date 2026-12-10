@@ -25,9 +25,10 @@ const (
 )
 
 type Indexer struct {
-	env     *lmdb.Env
-	config  *config.Config
-	volumes []*volume
+	env      *lmdb.Env
+	config   *config.Config
+	volumes  []*volume
+	Progress func(path string, count int, done bool)
 }
 
 type volume struct {
@@ -397,7 +398,7 @@ func (i *Indexer) applyEvents(ctx context.Context, v *volume, mounts config.Moun
 				reconciled[path] = true
 			}
 			if directory {
-				if err := i.scanTree(ctx, tx, db, v, mounts, root, path, generation); err != nil {
+				if err := i.scanTree(ctx, tx, db, v, mounts, root, path, generation, nil); err != nil {
 					return err
 				}
 				continue
@@ -453,13 +454,18 @@ func (i *Indexer) reconcile(ctx context.Context, v *volume, mounts config.Mounts
 		return &traversalError{path: v.Path, err: err}
 	}
 	defer root.Close()
+	if i.Progress != nil {
+		i.Progress(v.Path, 0, false)
+	}
+	var count int
 	// Publish the scan and the deletion of old paths together.
-	return i.update(func(tx *lmdb.Txn, db lmdb.DBI) error {
+	err = i.update(func(tx *lmdb.Txn, db lmdb.DBI) error {
+		count = 0
 		var generation [16]byte
 		if _, err := rand.Read(generation[:]); err != nil {
 			return err
 		}
-		if err := i.scanTree(ctx, tx, db, v, mounts, root, v.Path, generation); err != nil {
+		if err := i.scanTree(ctx, tx, db, v, mounts, root, v.Path, generation, &count); err != nil {
 			return err
 		}
 		if err := removeStale(tx, db, v.root, generation, nil); err != nil {
@@ -477,9 +483,10 @@ func (i *Indexer) reconcile(ctx context.Context, v *volume, mounts config.Mounts
 		if err := v.checkIdentity(info, mountID); err != nil {
 			return err
 		}
-		if state != v.state {
-			return tx.Put(db, v.root[:], []byte{state}, 0)
-		}
-		return nil
+		return tx.Put(db, v.root[:], []byte{state}, 0)
 	})
+	if err == nil && i.Progress != nil {
+		i.Progress(v.Path, count, true)
+	}
+	return err
 }

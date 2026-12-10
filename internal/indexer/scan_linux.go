@@ -27,7 +27,7 @@ type result struct {
 	err   error
 }
 
-func (i *Indexer) scanTree(ctx context.Context, tx *lmdb.Txn, db lmdb.DBI, v *volume, mounts config.Mounts, root *os.Root, start string, generation [16]byte) error {
+func (i *Indexer) scanTree(ctx context.Context, tx *lmdb.Txn, db lmdb.DBI, v *volume, mounts config.Mounts, root *os.Root, start string, generation [16]byte, count *int) error {
 	jobs := make(chan string)
 	results := make(chan result, max(1, v.Workers))
 	var workers sync.WaitGroup
@@ -69,6 +69,12 @@ func (i *Indexer) scanTree(ctx context.Context, tx *lmdb.Txn, db lmdb.DBI, v *vo
 			for _, path := range r.paths {
 				if err := putPath(tx, db, v.root, generation, path); err != nil {
 					return err
+				}
+				if count != nil {
+					*count++
+					if *count%10000 == 0 && i.Progress != nil {
+						i.Progress(v.Path, *count, false)
+					}
 				}
 			}
 		}

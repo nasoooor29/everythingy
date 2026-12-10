@@ -101,6 +101,13 @@ func TestSearchCLI(t *testing.T) {
 	if got := output.String(); got != file+"\n" {
 		t.Fatalf("unexpected results: %q", got)
 	}
+	output.Reset()
+	if err := run([]string{"-config", path, "-status"}, &output, &output); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := output.String(), fmt.Sprintf("volume %s: status=online entries=2\n", root); got != want {
+		t.Fatalf("status: got %q, want %q", got, want)
+	}
 	if err := os.Rename(root, filepath.Join(dir, "offline")); err != nil {
 		t.Fatal(err)
 	}
@@ -114,5 +121,52 @@ func TestSearchCLI(t *testing.T) {
 	}
 	if got := output.String(); got != file+"\t[offline]\n" {
 		t.Fatalf("unexpected offline results: %q", got)
+	}
+	output.Reset()
+	if err := run([]string{"-config", path, "-status"}, &output, &output); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := output.String(), fmt.Sprintf("volume %s: status=offline entries=2\n", root); got != want {
+		t.Fatalf("offline status: got %q, want %q", got, want)
+	}
+}
+
+func TestSearchSortFilterAndOverlappingRoots(t *testing.T) {
+	dir := t.TempDir()
+	root := filepath.Join(dir, "files")
+	sub := filepath.Join(root, "sub")
+	if err := os.MkdirAll(sub, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"a.TXT", "z.go", "sub/b.txt"} {
+		if err := os.WriteFile(filepath.Join(root, name), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	database, path := filepath.Join(dir, "index.db"), filepath.Join(dir, "config.yaml")
+	input := fmt.Sprintf("index:\n  database: %q\nvolumes:\n  - path: %q\n  - path: %q\n", database, root, sub)
+	if err := os.WriteFile(path, []byte(input), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var output bytes.Buffer
+	if err := run([]string{"-once", "-config", path}, &output, &output); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"-ext", "txt", "-sort", "name"}, filepath.Join(root, "a.TXT") + "\n" + filepath.Join(sub, "b.txt") + "\n"},
+		{[]string{"-ext", ".txt", "-sort", "path", "-reverse"}, filepath.Join(sub, "b.txt") + "\n" + filepath.Join(root, "a.TXT") + "\n"},
+		{[]string{"-search", ".", "-sort", "extension"}, filepath.Join(root, "z.go") + "\n" + filepath.Join(root, "a.TXT") + "\n" + filepath.Join(sub, "b.txt") + "\n"},
+	} {
+		output.Reset()
+		args := append([]string{"-config", path, "-search", ""}, tc.args...)
+		if err := run(args, &output, &output); err != nil {
+			t.Fatal(err)
+		}
+		if got := output.String(); got != tc.want {
+			t.Fatalf("args %v: got %q, want %q", tc.args, got, tc.want)
+		}
 	}
 }
