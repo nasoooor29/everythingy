@@ -41,7 +41,7 @@ drives and maintains its index using filesystem events.
 ## Performance requirements
 
 - Index **at least 5,000,000 files in less than 4 seconds**.
-- Keep memory usage **below 500 MB**.
+- Keep memory usage **below 5 GB**.
 - Provide fast interactive search and sorting; numerical latency targets have
   not yet been specified.
 

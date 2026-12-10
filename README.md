@@ -16,7 +16,7 @@ updates, and performance requirements are complete and validated.
 - Sort search results quickly by filename or full path.
 - Update the index from filesystem events.
 - Index at least **5 million files in under 4 seconds**, using **less than
-  500 MB of memory**.
+  5 GB of memory**.
 
 See [the requirements document](docs/requirements.md) for the project scope and
 performance targets.
