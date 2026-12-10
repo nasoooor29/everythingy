@@ -1,13 +1,17 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
+	"syscall"
 
 	"github.com/nasoooor29/everythingy/internal/config"
+	"github.com/nasoooor29/everythingy/internal/indexer"
 	"github.com/nasoooor29/everythingy/internal/store"
 )
 
@@ -21,6 +25,7 @@ func main() {
 func run(args []string, stdout, stderr io.Writer) error {
 	flags := flag.NewFlagSet("indexery", flag.ContinueOnError)
 	flags.SetOutput(stderr)
+	once := flags.Bool("once", false, "scan once and exit")
 	path := flags.String("config", "", "YAML config path (default: user config directory/indexery/config.yaml)")
 	if err := flags.Parse(args); err != nil {
 		if err == flag.ErrHelp {
@@ -69,9 +74,22 @@ func run(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if err := env.Close(); err != nil {
-		return fmt.Errorf("close LMDB: %w", err)
+	defer env.Close()
+	index, err := indexer.New(env, c, !*once)
+	if err != nil {
+		return err
 	}
-	fmt.Fprintf(stdout, "configuration valid; opened and closed LMDB at %s\n", c.Index.Database)
+	defer index.Close()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if *once {
+		err = index.Scan(ctx)
+	} else {
+		err = index.Run(ctx)
+	}
+	if err != nil {
+		return err
+	}
+	fmt.Fprintln(stdout, "indexing stopped")
 	return nil
 }

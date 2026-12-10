@@ -122,3 +122,21 @@ func storageMount(mount mountInfo) bool {
 	// Loop devices commonly hold application images, rather than user drives.
 	return strings.HasPrefix(mount.source, "/dev/") && !strings.HasPrefix(mount.source, "/dev/loop")
 }
+
+// MountPaths reports mount points in the current mount namespace.
+func MountPaths() (map[string]bool, error) {
+	f, err := os.Open("/proc/self/mountinfo")
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	mounts, err := readMounts(f)
+	if err != nil {
+		return nil, err
+	}
+	paths := make(map[string]bool, len(mounts))
+	for _, mount := range mounts {
+		paths[mount.path] = true
+	}
+	return paths, nil
+}
