@@ -34,7 +34,7 @@ func TestRun(t *testing.T) {
 func TestInvalidConfigDoesNotCreateDatabase(t *testing.T) {
 	dir := t.TempDir()
 	path, database := filepath.Join(dir, "config.yaml"), filepath.Join(dir, "index.db")
-	if err := os.WriteFile(path, []byte(fmt.Sprintf("index: {database: %q}\nvolumes: []\n", database)), 0600); err != nil {
+	if err := os.WriteFile(path, []byte(fmt.Sprintf("index: {database: %q}\n", database)), 0600); err != nil {
 		t.Fatal(err)
 	}
 	var output bytes.Buffer
@@ -100,5 +100,19 @@ func TestSearchCLI(t *testing.T) {
 	}
 	if got := output.String(); got != file+"\n" {
 		t.Fatalf("unexpected results: %q", got)
+	}
+	if err := os.Rename(root, filepath.Join(dir, "offline")); err != nil {
+		t.Fatal(err)
+	}
+	output.Reset()
+	if err := run([]string{"-once", "-config", path}, &output, &output); err == nil {
+		t.Fatal("expected a scan error for the unavailable root")
+	}
+	output.Reset()
+	if err := run([]string{"-config", path, "-search", "config"}, &output, &output); err != nil {
+		t.Fatal(err)
+	}
+	if got := output.String(); got != file+"\t[offline]\n" {
+		t.Fatalf("unexpected offline results: %q", got)
 	}
 }

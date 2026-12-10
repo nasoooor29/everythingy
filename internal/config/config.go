@@ -33,21 +33,37 @@ type Volume struct {
 	SkipIfUnmounted bool          `yaml:"skip_if_unmounted,omitempty"`
 }
 
+const DefaultInterval = 24 * time.Hour
+
 // Load creates a missing config, then validates it without requiring mounted drives.
 func Load(path string) (*Config, error) {
 	path, err := absolutePath(path)
 	if err != nil {
 		return nil, err
 	}
-	f, err := os.Open(path)
+	c, err := read(path)
 	if os.IsNotExist(err) {
 		if err := createDefault(path); err != nil {
 			return nil, fmt.Errorf("create config: %w", err)
 		}
-		f, err = os.Open(path)
+		return read(path)
 	}
+	return c, err
+}
+
+// Reload reads the existing config without regenerating it during an edit.
+func Reload(path string) (*Config, error) {
+	path, err := absolutePath(path)
 	if err != nil {
-		return nil, fmt.Errorf("open config: %w", err)
+		return nil, err
+	}
+	return read(path)
+}
+
+func read(path string) (*Config, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
 	}
 	defer f.Close()
 	c := &Config{}
@@ -121,8 +137,8 @@ func (c *Config) validate() error {
 	if c.Index.CacheMB < 0 {
 		return fmt.Errorf("index.cache_mb must be nonnegative")
 	}
-	if len(c.Volumes) == 0 {
-		return fmt.Errorf("volumes must contain at least one root")
+	if c.Volumes == nil {
+		return fmt.Errorf("volumes must be a list")
 	}
 	seen := make(map[string]bool)
 	for i := range c.Volumes {
@@ -151,8 +167,11 @@ func (c *Config) validate() error {
 		default:
 			return fmt.Errorf("volumes[%d].monitor: unknown monitor %q", i, v.Monitor)
 		}
-		if v.Interval < 0 || (v.Monitor == "scheduled" && v.Interval == 0) {
-			return fmt.Errorf("volumes[%d].interval must be positive for scheduled monitoring and nonnegative otherwise", i)
+		if v.Interval < 0 {
+			return fmt.Errorf("volumes[%d].interval must be nonnegative", i)
+		}
+		if v.Interval == 0 && v.Monitor == "scheduled" {
+			v.Interval = DefaultInterval
 		}
 		if v.Workers < 0 {
 			return fmt.Errorf("volumes[%d].workers must be positive when set", i)

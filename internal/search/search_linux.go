@@ -14,14 +14,25 @@ import (
 	"syscall"
 
 	"github.com/PowerDNS/lmdb-go/lmdb"
+	"github.com/nasoooor29/everythingy/internal/store"
 )
 
-const magic = "idxsrch2"
+const magic = "idxsrch3"
 const suffix = "-search"
 
 // Search streams filename matches from a snapshot of the current LMDB transaction.
 // The callback may return an error to stop the search.
 func Search(database, query string, visit func(string) error) error {
+	return SearchResults(database, query, func(result Result) error { return visit(result.Path) })
+}
+
+type Result struct {
+	Path    string
+	Offline bool
+}
+
+// SearchResults includes the indexed volume's availability with each result.
+func SearchResults(database, query string, visit func(Result) error) error {
 	info, err := os.Stat(database)
 	if err != nil {
 		return err
@@ -75,13 +86,14 @@ func Search(database, query string, visit func(string) error) error {
 		reader := bufio.NewReaderSize(file, 256*1024)
 		var data []byte
 		for {
-			n, err := binary.ReadUvarint(reader)
+			record, err := binary.ReadUvarint(reader)
 			if errors.Is(err, io.EOF) {
 				return nil
 			}
 			if err != nil {
 				return fmt.Errorf("read search snapshot: %w", err)
 			}
+			n := record >> 1
 			if n > 1<<24 {
 				return fmt.Errorf("invalid search snapshot record")
 			}
@@ -98,7 +110,7 @@ func Search(database, query string, visit func(string) error) error {
 				base = data
 			}
 			if strings.Contains(strings.ToLower(string(base)), query) {
-				if err = visit(string(data)); err != nil {
+				if err = visit(Result{Path: string(data), Offline: record&1 != 0}); err != nil {
 					return err
 				}
 			}
@@ -143,14 +155,26 @@ func build(tx *lmdb.Txn, database, destination string, header [32]byte) error {
 		return err
 	}
 	var length [binary.MaxVarintLen64]byte
-	_, value, err := c.Get(nil, nil, lmdb.First)
+	key, value, err := c.Get(nil, nil, lmdb.First)
 	count := 0
+	var root [32]byte
+	offline := uint64(0)
 	for err == nil {
+		if len(key) == 32 && len(value) == 1 {
+			root = [32]byte(key)
+			offline = uint64(value[0] & store.Offline)
+			key, value, err = c.Get(nil, nil, lmdb.Next)
+			continue
+		}
 		if len(value) < 16 {
 			return fmt.Errorf("invalid index record")
 		}
 		path := value[16:]
-		n := binary.PutUvarint(length[:], uint64(len(path)))
+		record := uint64(len(path)) << 1
+		if len(key) == 64 && bytes.HasPrefix(key, root[:]) {
+			record |= offline
+		}
+		n := binary.PutUvarint(length[:], record)
 		if _, err = w.Write(length[:n]); err != nil {
 			return err
 		}
@@ -163,7 +187,7 @@ func build(tx *lmdb.Txn, database, destination string, header [32]byte) error {
 				return err
 			}
 		}
-		_, value, err = c.Get(nil, nil, lmdb.Next)
+		key, value, err = c.Get(nil, nil, lmdb.Next)
 	}
 	if !lmdb.IsNotFound(err) {
 		return err

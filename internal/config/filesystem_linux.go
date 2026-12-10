@@ -49,7 +49,7 @@ func filesystemFromMounts(r io.Reader, path string) (string, error) {
 }
 
 type mountInfo struct {
-	path, filesystem, source string
+	id, path, filesystem, source string
 }
 
 func readMounts(r io.Reader) ([]mountInfo, error) {
@@ -63,7 +63,7 @@ func readMounts(r io.Reader) ([]mountInfo, error) {
 		if !ok || len(fields) < 6 || len(details) < 3 {
 			return nil, fmt.Errorf("invalid mountinfo entry")
 		}
-		mounts = append(mounts, mountInfo{unescape.Replace(fields[4]), details[0], unescape.Replace(details[1])})
+		mounts = append(mounts, mountInfo{fields[0], unescape.Replace(fields[4]), details[0], unescape.Replace(details[1])})
 	}
 	return mounts, scanner.Err()
 }
@@ -123,8 +123,22 @@ func storageMount(mount mountInfo) bool {
 	return strings.HasPrefix(mount.source, "/dev/") && !strings.HasPrefix(mount.source, "/dev/loop")
 }
 
-// MountPaths reports mount points in the current mount namespace.
-func MountPaths() (map[string]bool, error) {
+// Mounts maps mount points to kernel mount IDs in the current namespace.
+type Mounts map[string]string
+
+// At identifies a volume mounted at path, which may be a symlink to a mount point.
+func (m Mounts) At(path string) string {
+	if id := m[path]; id != "" {
+		return id
+	}
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return ""
+	}
+	return m[resolved]
+}
+
+func MountPaths() (Mounts, error) {
 	f, err := os.Open("/proc/self/mountinfo")
 	if err != nil {
 		return nil, err
@@ -134,9 +148,9 @@ func MountPaths() (map[string]bool, error) {
 	if err != nil {
 		return nil, err
 	}
-	paths := make(map[string]bool, len(mounts))
+	paths := make(Mounts, len(mounts))
 	for _, mount := range mounts {
-		paths[mount.path] = true
+		paths[mount.path] = mount.id
 	}
 	return paths, nil
 }

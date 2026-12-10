@@ -120,6 +120,16 @@ func TestExplicitSettings(t *testing.T) {
 	}
 }
 
+func TestScheduledIntervalDefaultsToOneDay(t *testing.T) {
+	c, err := loadText(t, "index: {database: /tmp/index.db}\nvolumes: [{path: /mnt, monitor: scheduled}]\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := c.Volumes[0].Interval; got != 24*time.Hour {
+		t.Fatalf("default interval = %s", got)
+	}
+}
+
 func TestInvalidConfig(t *testing.T) {
 	base := "index:\n  database: /tmp/index.db\nvolumes:\n  - path: /\n"
 	cases := map[string]string{
@@ -129,7 +139,7 @@ func TestInvalidConfig(t *testing.T) {
 		"negative cache":    strings.Replace(base, "  database:", "  cache_mb: -1\n  database:", 1),
 		"unknown field":     base + "    typo: true\n", "scanner": base + "    scanner: typo\n",
 		"monitor": base + "    monitor: typo\n", "workers": base + "    workers: -1\n",
-		"missing interval": base + "    monitor: scheduled\n", "bad interval": base + "    interval: tomorrow\n",
+		"bad interval":      base + "    interval: tomorrow\n",
 		"negative interval": base + "    interval: -1h\n", "relative exclude": base + "    exclude: [relative]\n",
 		"duplicate root": base + "  - path: /\n", "multiple documents": base + "---\n{}\n",
 		"duplicate key": base + "    path: /tmp\n",
