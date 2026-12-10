@@ -67,16 +67,15 @@ filesystems, root exclusions, and non-root `skip_if_unmounted: true` overrides.
 The root retains exclusions for virtual, temporary, and external mount directories;
 external volumes are separate roots. Change scanner or monitor settings yourself
 as needed, including `mft` or scheduled monitoring for network shares.
-Existing configs are never overwritten or automatically refreshed,
-including invalid ones. Running the CLI then creates the configured database and
-parent directories if necessary.
+The CLI keeps existing config files as written. It creates the configured
+database and parent directories if necessary.
 
 ## Configuration
 
-`index.database` and at least one `volumes[].path` are required. Paths inside the
-config must be absolute or start with `~/`; the latter expands to the current
-user's home directory. Unknown YAML keys, duplicate roots, and invalid values
-are rejected. Nested roots are allowed.
+`index.database` and a `volumes` list are required. Set `volumes: []` to remove
+all roots. Use absolute paths or `~/` paths relative to your home directory.
+The indexer accepts nested roots and rejects unknown YAML keys, duplicate roots,
+and invalid values.
 
 | Setting | Default / behavior |
 | --- | --- |
@@ -86,21 +85,27 @@ are rejected. Nested roots are allowed.
 | `monitor` | `fanotify`; also accepts `scheduled`. |
 | `cross_mounts` | `false`. |
 | `exclude` | Empty list of absolute paths. |
-| `interval` | Required and positive for `scheduled`, e.g. `48h` or `30m`. Uses Go duration syntax, so write `48h`, not `2d`. |
+| `interval` | `24h`. Each volume uses its own interval for full scans. Values use Go duration syntax, for example `48h` or `30m`. |
 | `workers` | `1` when omitted or zero; negative values are rejected. |
 | `skip_if_unmounted` | `false`. |
 
-`auto` and `directory` use directory traversal; `mft` currently returns an error.
-On Linux the `fanotify` setting currently uses recursive inotify watches; watch
-limits or permissions can prevent monitoring, in which case the process reports
-an error. The index is reconciled on startup and after notifications (including
-queue overflow). Scheduled volumes are reconciled at their configured interval.
-Every notification currently triggers a full reconciliation, and events on a
-busy tree can therefore cause substantial work. `cross_mounts: false` excludes
-nested mount points; `skip_if_unmounted` retains the previous index for a root
-that is not a mount point. Excluded paths and the database and lock files are not
-indexed. Symlinks are indexed but not followed. The process exits on traversal or
-watch errors instead of treating inaccessible files as deleted.
+`auto` and `directory` use directory traversal. Explicit `mft` returns an error.
+The Linux `fanotify` setting uses recursive inotify watches to update files and
+directory trees as they change. Full scans run at startup, on each volume's own
+interval, and after watch loss or queue overflow. They also recover changes
+missed by the watcher. Failed scans keep the previous records and the daemon
+retries traversal and watch errors.
+
+The daemon reloads edits to its configuration file and purges records for
+removed roots. An invalid edit leaves the active settings in effect. Restart
+the daemon to change `index.database`. Unavailable roots keep their records and
+search appends an `[offline]` marker to matching paths. Reconnection triggers a
+scan. The daemon remembers previously mounted roots, and `skip_if_unmounted`
+requires a mount even on the first scan.
+
+`cross_mounts: false` excludes nested mount points. The index includes symlink
+paths without traversing their targets. The database, lock file, and search
+snapshot files are excluded from indexing and event processing.
 
 Filesystem detection reports the kernel's name (for example `ntfs3` or
 `fuseblk`) without guessing a scanner.

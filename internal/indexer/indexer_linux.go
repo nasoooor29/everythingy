@@ -1,7 +1,6 @@
 package indexer
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -9,320 +8,478 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
+	"sort"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
 	"github.com/PowerDNS/lmdb-go/lmdb"
 	"github.com/nasoooor29/everythingy/internal/config"
+	"github.com/nasoooor29/everythingy/internal/store"
 )
 
-const batchSize = 1024
+const (
+	eventInterval = 50 * time.Millisecond
+	checkInterval = 250 * time.Millisecond
+)
 
 type Indexer struct {
-	env    *lmdb.Env
-	config *config.Config
-	fd     int
-	events chan struct{}
+	env     *lmdb.Env
+	config  *config.Config
+	volumes []*volume
 }
 
-// New creates a bounded notification queue. Watches are installed before each directory is read.
-func New(env *lmdb.Env, c *config.Config, watch bool) (*Indexer, error) {
-	i := &Indexer{env: env, config: c, fd: -1, events: make(chan struct{}, 1)}
-	if watch {
-		for _, v := range c.Volumes {
-			if v.Monitor == "fanotify" {
-				fd, err := syscall.InotifyInit1(syscall.IN_NONBLOCK | syscall.IN_CLOEXEC)
-				if err != nil {
-					return nil, err
-				}
-				i.fd = fd
-				break
-			}
-		}
-	}
-	return i, nil
+type volume struct {
+	config.Volume
+	root      [32]byte
+	state     byte
+	identity  os.FileInfo
+	mountID   string
+	dbAlias   string
+	watch     *watcher
+	nextScan  time.Time
+	lastError string
 }
 
-func (i *Indexer) Close() error {
-	if i.fd >= 0 {
-		return syscall.Close(i.fd)
-	}
-	return nil
+func New(env *lmdb.Env, c *config.Config) *Indexer {
+	return &Indexer{env: env, config: c}
 }
 
-func (i *Indexer) notify() {
-	select {
-	case i.events <- struct{}{}:
-	default:
+func (i *Indexer) configure(c *config.Config) error {
+	previous := make(map[string]*volume, len(i.volumes))
+	for _, v := range i.volumes {
+		previous[v.Path] = v
 	}
-}
-
-func (i *Indexer) readEvents(ctx context.Context) error {
-	if i.fd < 0 {
-		<-ctx.Done()
-		return nil
-	}
-	buf := make([]byte, 64*1024)
-	for {
-		n, err := syscall.Read(i.fd, buf)
-		if n > 0 {
-			i.notify()
-		}
-		if err != nil && !errors.Is(err, syscall.EAGAIN) && !errors.Is(err, syscall.EINTR) {
-			return fmt.Errorf("read filesystem events: %w", err)
-		}
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-time.After(50 * time.Millisecond):
-		}
-	}
-}
-
-// Run reconciles at startup and after any event, including kernel queue overflow.
-func (i *Indexer) Run(ctx context.Context) error {
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	errs := make(chan error, 1)
-	go func() { errs <- i.readEvents(ctx) }()
-	var interval time.Duration
-	for _, v := range i.config.Volumes {
-		if v.Monitor == "scheduled" && (interval == 0 || v.Interval < interval) {
-			interval = v.Interval
-		}
-	}
-	var ticks <-chan time.Time
-	if interval > 0 {
-		ticker := time.NewTicker(interval)
-		defer ticker.Stop()
-		ticks = ticker.C
-	}
-	for {
-		if err := i.Scan(ctx); err != nil {
-			if ctx.Err() != nil {
-				return nil
-			}
-			if os.IsNotExist(err) {
-				select {
-				case <-ctx.Done():
-					return nil
-				case <-time.After(100 * time.Millisecond):
-					continue
-				}
-			}
-			return err
-		}
-		select {
-		case <-ctx.Done():
-			return nil
-		case err := <-errs:
-			return err
-		case <-i.events:
-		case <-ticks:
-		}
-	}
-}
-
-func inside(path, root string) bool {
-	return path == root || strings.HasPrefix(path, strings.TrimSuffix(root, string(os.PathSeparator))+string(os.PathSeparator))
-}
-
-// Scan reconciles each configured root independently, retaining records for unavailable roots.
-func (i *Indexer) Scan(ctx context.Context) error {
-	mounts, err := config.MountPaths()
-	if err != nil {
-		return err
-	}
-	for _, v := range i.config.Volumes {
-		if v.Scanner == "mft" {
-			return fmt.Errorf("%s: mft scanner is not implemented", v.Path)
-		}
-		if v.SkipIfUnmounted && !mounts[v.Path] {
-			continue
-		}
-		if err := i.scanVolume(ctx, v, mounts); err != nil {
-			return fmt.Errorf("scan %s: %w", v.Path, err)
-		}
-	}
-	return nil
-}
-
-type result struct {
-	paths []string
-	dirs  []string
-	err   error
-}
-
-func (i *Indexer) scanVolume(ctx context.Context, v config.Volume, mounts map[string]bool) error {
-	var generation [16]byte
-	if _, err := rand.Read(generation[:]); err != nil {
-		return err
-	}
-	rootHash := sha256.Sum256([]byte(v.Path))
-	jobs := make(chan string)
-	results := make(chan result, v.Workers)
-	var workers sync.WaitGroup
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	for n := 0; n < v.Workers; n++ {
-		workers.Add(1)
-		go func() {
-			defer workers.Done()
-			for dir := range jobs {
-				r := i.readDir(dir, v, mounts)
-				select {
-				case results <- r:
-				case <-ctx.Done():
-					return
-				}
-			}
-		}()
-	}
-	defer func() { cancel(); close(jobs); workers.Wait() }()
-	queue := []string{v.Path}
-	active := 0
-	pending := make([]string, 0, batchSize)
-	flush := func() error {
-		if len(pending) == 0 {
-			return nil
-		}
-		err := i.write(rootHash, generation, pending)
-		pending = pending[:0]
-		return err
-	}
-	for len(queue) > 0 || active > 0 {
-		var out chan string
-		var next string
-		if len(queue) > 0 {
-			out = jobs
-			next = queue[0]
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case out <- next:
-			queue = queue[1:]
-			active++
-		case r := <-results:
-			active--
-			if r.err != nil {
-				return r.err
-			}
-			queue = append(queue, r.dirs...)
-			for _, p := range r.paths {
-				pending = append(pending, p)
-				if len(pending) == batchSize {
-					if err := flush(); err != nil {
-						return err
-					}
-				}
-			}
-		}
-	}
-	if err := flush(); err != nil {
-		return err
-	}
-	return i.removeStale(rootHash, generation)
-}
-
-func (i *Indexer) readDir(dir string, v config.Volume, mounts map[string]bool) result {
-	if i.fd >= 0 && v.Monitor == "fanotify" {
-		_, err := syscall.InotifyAddWatch(i.fd, dir, syscall.IN_CREATE|syscall.IN_DELETE|syscall.IN_MOVED_FROM|syscall.IN_MOVED_TO|syscall.IN_DELETE_SELF|syscall.IN_MOVE_SELF|syscall.IN_ATTRIB|syscall.IN_ONLYDIR)
-		if err != nil {
-			return result{err: fmt.Errorf("watch %s: %w", dir, err)}
-		}
-	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return result{err: err}
-	}
-	r := result{paths: []string{dir}}
-	for _, entry := range entries {
-		path := filepath.Join(dir, entry.Name())
-		if path == i.config.Index.Database || path == i.config.Index.Database+"-lock" || path == i.config.Index.Database+"-search" || strings.HasPrefix(path, i.config.Index.Database+"-search-tmp-") {
-			continue
-		}
-		excluded := false
-		for _, e := range v.Exclude {
-			if inside(path, e) {
-				excluded = true
-				break
-			}
-		}
-		if excluded {
-			continue
-		}
-		if entry.IsDir() {
-			if !v.CrossMounts && mounts[path] {
-				continue
-			}
-			r.dirs = append(r.dirs, path)
+	roots := make(map[[32]byte]bool, len(c.Volumes))
+	volumes := make([]*volume, 0, len(c.Volumes))
+	for _, settings := range c.Volumes {
+		v := previous[settings.Path]
+		if v == nil || !reflect.DeepEqual(v.Volume, settings) {
+			v = &volume{Volume: settings, root: sha256.Sum256([]byte(settings.Path))}
 		} else {
-			r.paths = append(r.paths, path)
+			delete(previous, v.Path)
 		}
+		roots[v.root] = true
+		volumes = append(volumes, v)
 	}
-	return r
-}
-
-func (i *Indexer) update(fn func(*lmdb.Txn) error) error {
-	for {
-		err := i.env.Update(fn)
-		if !lmdb.IsMapFull(err) {
-			return err
-		}
-		info, e := i.env.Info()
-		if e != nil {
-			return e
-		}
-		if e = i.env.SetMapSize(info.MapSize * 2); e != nil {
-			return e
-		}
+	if err := i.pruneRoots(roots); err != nil {
+		return err
 	}
-}
-
-// Keys are hashes so long filesystem paths are not limited by LMDB's key size.
-func (i *Indexer) write(root [32]byte, generation [16]byte, paths []string) error {
-	return i.update(func(tx *lmdb.Txn) error {
+	if err := i.env.View(func(tx *lmdb.Txn) error {
 		db, err := tx.OpenRoot(0)
 		if err != nil {
 			return err
 		}
-		for _, p := range paths {
-			hash := sha256.Sum256([]byte(p))
-			key := append(root[:], hash[:]...)
-			value := append(generation[:], []byte(p)...)
-			if err = tx.Put(db, key, value, 0); err != nil {
+		for _, v := range volumes {
+			v.state, err = store.VolumeState(tx, db, v.root[:])
+			if err != nil {
 				return err
 			}
 		}
 		return nil
-	})
+	}); err != nil {
+		return err
+	}
+	for _, v := range previous {
+		v.closeWatch()
+	}
+	i.config, i.volumes = c, volumes
+	return nil
 }
-func (i *Indexer) removeStale(root [32]byte, generation [16]byte) error {
-	return i.update(func(tx *lmdb.Txn) error {
-		db, err := tx.OpenRoot(0)
-		if err != nil {
+
+func (v *volume) closeWatch() {
+	if v.watch != nil {
+		v.watch.close()
+		v.watch = nil
+	}
+}
+
+// Scan reconciles all roots once and reports failures after visiting every root.
+func (i *Indexer) Scan(ctx context.Context) error {
+	if err := i.configure(i.config); err != nil {
+		return err
+	}
+	mounts, err := config.MountPaths()
+	if err != nil {
+		return err
+	}
+	var failures []error
+	for _, v := range i.volumes {
+		if err := ctx.Err(); err != nil {
 			return err
 		}
-		c, err := tx.OpenCursor(db)
-		if err != nil {
-			return err
+		err := i.checkVolume(ctx, v, mounts, false)
+		if err != nil && !(v.SkipIfUnmounted && mounts.At(v.Path) == "" && errors.Is(err, os.ErrNotExist)) {
+			failures = append(failures, err)
 		}
-		defer c.Close()
-		k, v, err := c.Get(root[:], nil, lmdb.SetRange)
-		for err == nil && bytes.HasPrefix(k, root[:]) {
-			if len(v) < 16 || !bytes.Equal(v[:16], generation[:]) {
-				if err = c.Del(0); err != nil {
+	}
+	return errors.Join(failures...)
+}
+
+// Run applies live events and checks configuration, volume availability, and scan deadlines.
+func (i *Indexer) Run(ctx context.Context, reload func() (*config.Config, error), report func(error)) error {
+	if err := i.configure(i.config); err != nil {
+		return err
+	}
+	defer func() {
+		for _, v := range i.volumes {
+			v.closeWatch()
+		}
+	}()
+	var mounts config.Mounts
+	var lastReloadError string
+	refresh := func() error {
+		if reload != nil {
+			c, err := reload()
+			if err == nil && c.Index.Database != i.config.Index.Database {
+				err = fmt.Errorf("changing index.database requires a restart")
+			}
+			if err == nil && !reflect.DeepEqual(i.config, c) {
+				if err := i.configure(c); err != nil {
 					return err
 				}
 			}
-			k, v, err = c.Get(nil, nil, lmdb.Next)
+			if err != nil {
+				err = fmt.Errorf("reload config: %w", err)
+			}
+			reportError(report, &lastReloadError, err)
 		}
-		if lmdb.IsNotFound(err) {
+		var err error
+		mounts, err = config.MountPaths()
+		if err != nil {
+			return err
+		}
+		for _, v := range i.volumes {
+			if ctx.Err() != nil {
+				break
+			}
+			err := i.checkVolume(ctx, v, mounts, true)
+			var traversal *traversalError
+			if err != nil && !errors.As(err, &traversal) {
+				return err
+			}
+			reportError(report, &v.lastError, err)
+		}
+		return nil
+	}
+	if err := refresh(); err != nil && ctx.Err() == nil {
+		return err
+	}
+	checks := time.NewTicker(checkInterval)
+	defer checks.Stop()
+	events := time.NewTicker(eventInterval)
+	defer events.Stop()
+	scans := time.NewTimer(time.Hour)
+	scans.Stop()
+	defer scans.Stop()
+	for {
+		var deadline time.Time
+		for _, v := range i.volumes {
+			if v.identity != nil && !v.nextScan.IsZero() && (deadline.IsZero() || v.nextScan.Before(deadline)) {
+				deadline = v.nextScan
+			}
+		}
+		var due <-chan time.Time
+		if !deadline.IsZero() {
+			scans.Reset(time.Until(deadline))
+			due = scans.C
+		}
+		var err error
+		select {
+		case <-ctx.Done():
 			return nil
+		case <-checks.C:
+			err = refresh()
+		case <-due:
+			err = refresh()
+		case <-events.C:
+			for _, v := range i.volumes {
+				if v.watch == nil || v.nextScan.IsZero() || ctx.Err() != nil {
+					continue
+				}
+				err = i.applyEvents(ctx, v, mounts)
+				if err != nil {
+					break
+				}
+			}
+		}
+		scans.Stop()
+		if err != nil && ctx.Err() == nil {
+			return err
+		}
+	}
+}
+
+func reportError(report func(error), previous *string, err error) {
+	if err == nil {
+		*previous = ""
+	} else if *previous != err.Error() {
+		*previous = err.Error()
+		if report != nil {
+			report(err)
+		}
+	}
+}
+
+func (v *volume) available(mountID string) (os.FileInfo, error) {
+	if (v.SkipIfUnmounted || v.state&store.MountPoint != 0) && mountID == "" {
+		return nil, fmt.Errorf("mount unavailable: %w", os.ErrNotExist)
+	}
+	info, err := os.Stat(v.Path)
+	if err == nil && !info.IsDir() {
+		return nil, fmt.Errorf("root is not a directory")
+	}
+	return info, err
+}
+
+func (i *Indexer) checkVolume(ctx context.Context, v *volume, mounts config.Mounts, live bool) error {
+	mountID := mounts.At(v.Path)
+	info, err := v.available(mountID)
+	if err != nil {
+		v.closeWatch()
+		v.identity = nil
+		v.nextScan = time.Time{}
+		if saveErr := i.setState(v, v.state|store.Offline); saveErr != nil {
+			return saveErr
+		}
+		return &traversalError{path: v.Path, err: err}
+	}
+	if live && v.identity != nil && mountID == v.mountID && os.SameFile(info, v.identity) && time.Now().Before(v.nextScan) {
+		return nil
+	}
+	if v.Scanner == "mft" {
+		return fmt.Errorf("%s: mft scanner is not implemented", v.Path)
+	}
+	v.dbAlias = databaseAlias(i.config.Index.Database, v.Path)
+	v.closeWatch()
+	if live && v.Monitor == "fanotify" {
+		v.watch, err = newWatcher()
+		if err != nil {
+			v.identity = nil
+			return &traversalError{path: v.Path, err: fmt.Errorf("open watcher: %w", err), watching: true}
+		}
+	}
+	state := v.state &^ store.Offline
+	if mountID != "" {
+		state |= store.MountPoint
+	}
+	err = i.reconcile(ctx, v, mounts, info, state, mountID)
+	if err != nil {
+		v.closeWatch()
+		v.identity = nil
+		var traversal *traversalError
+		if errors.As(err, &traversal) && traversal.path == v.Path && !traversal.watching {
+			if saveErr := i.setState(v, state|store.Offline); saveErr != nil {
+				return saveErr
+			}
 		}
 		return err
+	}
+	v.identity, v.state, v.mountID = info, state, mountID
+	interval := v.Interval
+	if interval <= 0 {
+		interval = config.DefaultInterval
+	}
+	v.nextScan = time.Now().Add(interval)
+	return nil
+}
+
+func inside(path, root string) bool {
+	return path == root || strings.HasPrefix(path, strings.TrimSuffix(root, "/")+"/")
+}
+
+func databaseAlias(database, root string) string {
+	realRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return ""
+	}
+	dir, err := filepath.EvalSymlinks(filepath.Dir(database))
+	if err != nil || !inside(dir, realRoot) {
+		return ""
+	}
+	relative, err := filepath.Rel(realRoot, dir)
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(root, relative, filepath.Base(database))
+}
+
+func indexFile(path, db string) bool {
+	return db != "" && (path == db || path == db+"-lock" || path == db+"-search" || strings.HasPrefix(path, db+"-search-tmp-"))
+}
+
+func (i *Indexer) included(path string, v *volume, mounts config.Mounts) bool {
+	if indexFile(path, i.config.Index.Database) || indexFile(path, v.dbAlias) {
+		return false
+	}
+	for _, excluded := range v.Exclude {
+		if inside(path, excluded) {
+			return false
+		}
+	}
+	return v.CrossMounts || mounts[path] == ""
+}
+
+func (i *Indexer) applyEvents(ctx context.Context, v *volume, mounts config.Mounts) error {
+	changes, reconcile, err := v.watch.read(v.Path)
+	if reconcile || err != nil {
+		v.nextScan = time.Time{}
+		return nil
+	}
+	if len(changes) == 0 {
+		return nil
+	}
+	mountID := mounts.At(v.Path)
+	info, err := v.available(mountID)
+	if err != nil || mountID != v.mountID || !os.SameFile(info, v.identity) {
+		v.nextScan = time.Time{}
+		return nil
+	}
+	paths := make([]string, 0, len(changes))
+	for path := range changes {
+		if i.included(path, v, mounts) {
+			paths = append(paths, path)
+		}
+	}
+	if len(paths) == 0 {
+		return nil
+	}
+	root, err := os.OpenRoot(v.Path)
+	if err != nil {
+		v.nextScan = time.Time{}
+		return nil
+	}
+	defer root.Close()
+	// Handle a changed directory before events queued by its previous contents.
+	sort.Strings(paths)
+	err = i.update(func(tx *lmdb.Txn, db lmdb.DBI) error {
+		var generation [16]byte
+		if _, err := rand.Read(generation[:]); err != nil {
+			return err
+		}
+		reconciled := make(map[string]bool)
+		staleTrees := make(map[string]bool)
+		for _, path := range paths {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			covered := false
+			for parent := filepath.Dir(path); parent != v.Path && inside(parent, v.Path); parent = filepath.Dir(parent) {
+				if reconciled[parent] || (!v.CrossMounts && mounts[parent] != "") {
+					covered = true
+					break
+				}
+			}
+			if covered {
+				continue
+			}
+			relative, err := filepath.Rel(v.Path, path)
+			if err != nil {
+				return err
+			}
+			info, err := root.Lstat(relative)
+			missing := os.IsNotExist(err) || errors.Is(err, syscall.ENOTDIR)
+			if err != nil && !missing {
+				return &traversalError{path: path, err: err}
+			}
+			directory := !missing && info.IsDir()
+			if changes[path] {
+				v.watch.removeTree(path)
+			}
+			key := pathKey(v.root, path)
+			if directory || changes[path] {
+				if _, err := tx.Get(db, key[:]); err == nil {
+					staleTrees[path] = true
+				} else if !lmdb.IsNotFound(err) {
+					return err
+				}
+				reconciled[path] = true
+			}
+			if directory {
+				if err := i.scanTree(ctx, tx, db, v, mounts, root, path, generation); err != nil {
+					return err
+				}
+				continue
+			}
+			if missing {
+				if err := tx.Del(db, key[:], nil); err != nil && !lmdb.IsNotFound(err) {
+					return err
+				}
+				continue
+			}
+			if err := putPath(tx, db, v.root, generation, path); err != nil {
+				return err
+			}
+		}
+		if len(staleTrees) != 0 {
+			affected := func(path string) bool {
+				for path != v.Path && inside(path, v.Path) {
+					if staleTrees[path] {
+						return true
+					}
+					path = filepath.Dir(path)
+				}
+				return false
+			}
+			if err := removeStale(tx, db, v.root, generation, affected); err != nil {
+				return err
+			}
+		}
+		return v.checkIdentity(v.identity, mountID)
+	})
+	var traversal *traversalError
+	if errors.As(err, &traversal) {
+		v.nextScan = time.Time{}
+		return nil
+	}
+	return err
+}
+
+func (v *volume) checkIdentity(expected os.FileInfo, mountID string) error {
+	info, err := v.available(mountID)
+	if err == nil && !os.SameFile(expected, info) {
+		err = fmt.Errorf("root changed during indexing")
+	}
+	if err != nil {
+		return &traversalError{path: v.Path, err: err}
+	}
+	return nil
+}
+
+func (i *Indexer) reconcile(ctx context.Context, v *volume, mounts config.Mounts, info os.FileInfo, state byte, mountID string) error {
+	root, err := os.OpenRoot(v.Path)
+	if err != nil {
+		return &traversalError{path: v.Path, err: err}
+	}
+	defer root.Close()
+	// Publish the scan and the deletion of old paths together.
+	return i.update(func(tx *lmdb.Txn, db lmdb.DBI) error {
+		var generation [16]byte
+		if _, err := rand.Read(generation[:]); err != nil {
+			return err
+		}
+		if err := i.scanTree(ctx, tx, db, v, mounts, root, v.Path, generation); err != nil {
+			return err
+		}
+		if err := removeStale(tx, db, v.root, generation, nil); err != nil {
+			return err
+		}
+		if mountID != "" {
+			current, err := config.MountPaths()
+			if err != nil {
+				return err
+			}
+			if current.At(v.Path) != mountID {
+				return &traversalError{path: v.Path, err: fmt.Errorf("mount changed during indexing")}
+			}
+		}
+		if err := v.checkIdentity(info, mountID); err != nil {
+			return err
+		}
+		if state != v.state {
+			return tx.Put(db, v.root[:], []byte{state}, 0)
+		}
+		return nil
 	})
 }

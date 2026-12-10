@@ -27,10 +27,12 @@ func paths(t *testing.T, env *lmdb.Env) []string {
 			return err
 		}
 		defer c.Close()
-		_, v, err := c.Get(nil, nil, lmdb.First)
+		k, v, err := c.Get(nil, nil, lmdb.First)
 		for err == nil {
-			paths = append(paths, string(v[16:]))
-			_, v, err = c.Get(nil, nil, lmdb.Next)
+			if len(k) == 64 {
+				paths = append(paths, string(v[16:]))
+			}
+			k, v, err = c.Get(nil, nil, lmdb.Next)
 		}
 		if lmdb.IsNotFound(err) {
 			return nil
@@ -74,13 +76,11 @@ func TestScanAndLiveRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	idx, err := New(env, cfg, true)
-	if err != nil {
-		t.Fatal(err)
-	}
+	idx := New(env, cfg)
 	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	done := make(chan error, 1)
-	go func() { done <- idx.Run(ctx) }()
+	go func() { done <- idx.Run(ctx, nil, nil) }()
 	waitFor(t, func() bool { return hasPath(paths(t, env), old) })
 	sub := filepath.Join(root, "sub")
 	os.Mkdir(sub, 0700)
@@ -91,18 +91,19 @@ func TestScanAndLiveRecovery(t *testing.T) {
 	moved := filepath.Join(root, "moved")
 	os.Rename(sub, moved)
 	waitFor(t, func() bool { p := paths(t, env); return hasPath(p, filepath.Join(moved, "file")) && !hasPath(p, file) })
-	// The same coalesced signal is used for kernel overflow and a full event queue.
-	missed := filepath.Join(root, "missed")
-	os.WriteFile(missed, nil, 0600)
-	idx.notify()
-	waitFor(t, func() bool { return hasPath(paths(t, env), missed) })
+	sibling := filepath.Join(root, "moved-sibling")
+	os.WriteFile(sibling, nil, 0600)
+	os.RemoveAll(moved)
+	waitFor(t, func() bool {
+		p := paths(t, env)
+		return hasPath(p, sibling) && !hasPath(p, moved) && !hasPath(p, filepath.Join(moved, "file"))
+	})
 	cancel()
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
-	idx.Close()
 	env.Close()
-	os.Remove(missed)
+	os.Remove(sibling)
 	offline := filepath.Join(root, "offline")
 	os.WriteFile(offline, nil, 0600)
 	env, err = store.Open(db)
@@ -110,16 +111,12 @@ func TestScanAndLiveRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer env.Close()
-	idx, err = New(env, cfg, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer idx.Close()
+	idx = New(env, cfg)
 	if err := idx.Scan(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	p := paths(t, env)
-	if hasPath(p, missed) || !hasPath(p, offline) {
+	if hasPath(p, sibling) || !hasPath(p, offline) {
 		t.Fatalf("restart: %v", p)
 	}
 }
@@ -134,10 +131,7 @@ func TestFailedScanRetainsRecords(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer env.Close()
-	idx, err := New(env, &config.Config{Volumes: []config.Volume{{Path: root, Workers: 1}}}, false)
-	if err != nil {
-		t.Fatal(err)
-	}
+	idx := New(env, &config.Config{Volumes: []config.Volume{{Path: root, Workers: 1}}})
 	if err = idx.Scan(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -167,7 +161,7 @@ func BenchmarkScan(b *testing.B) {
 		b.Fatal(err)
 	}
 	defer env.Close()
-	idx, _ := New(env, &config.Config{Volumes: []config.Volume{{Path: root, Workers: 4}}}, false)
+	idx := New(env, &config.Config{Volumes: []config.Volume{{Path: root, Workers: 4}}})
 	b.ResetTimer()
 	for n := 0; n < b.N; n++ {
 		if err := idx.Scan(context.Background()); err != nil {
@@ -182,7 +176,7 @@ func BenchmarkWrite(b *testing.B) {
 		b.Fatal(err)
 	}
 	defer env.Close()
-	idx, _ := New(env, &config.Config{}, false)
+	idx := New(env, &config.Config{})
 	var root [32]byte
 	var gen [16]byte
 	p := make([]string, 1000)
@@ -191,7 +185,14 @@ func BenchmarkWrite(b *testing.B) {
 	}
 	b.ResetTimer()
 	for n := 0; n < b.N; n++ {
-		if err := idx.write(root, gen, p); err != nil {
+		if err := idx.update(func(tx *lmdb.Txn, db lmdb.DBI) error {
+			for _, path := range p {
+				if err := putPath(tx, db, root, gen, path); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
 			b.Fatal(err)
 		}
 	}
@@ -210,7 +211,7 @@ func TestRemoveMultipleStaleRecords(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer env.Close()
-	idx, _ := New(env, &config.Config{Volumes: []config.Volume{{Path: root, Workers: 2}}}, false)
+	idx := New(env, &config.Config{Volumes: []config.Volume{{Path: root, Workers: 2}}})
 	if err := idx.Scan(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -237,13 +238,18 @@ func BenchmarkTraversal(b *testing.B) {
 			}
 		}
 	}
-	idx := &Indexer{fd: -1, config: &config.Config{}}
-	v := config.Volume{Path: dir}
+	idx := New(nil, &config.Config{})
+	v := &volume{Volume: config.Volume{Path: dir}}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer root.Close()
 	b.ResetTimer()
 	for n := 0; n < b.N; n++ {
 		queue := []string{dir}
 		for len(queue) > 0 {
-			r := idx.readDir(queue[0], v, nil)
+			r := idx.readDir(root, queue[0], v, nil)
 			if r.err != nil {
 				b.Fatal(r.err)
 			}
@@ -261,8 +267,13 @@ func TestSearchSnapshotFilesExcluded(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	idx := &Indexer{fd: -1, config: &config.Config{Index: config.Index{Database: db}}}
-	result := idx.readDir(dir, config.Volume{Path: dir}, nil)
+	idx := New(nil, &config.Config{Index: config.Index{Database: db}})
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	result := idx.readDir(root, dir, &volume{Volume: config.Volume{Path: dir}}, nil)
 	if result.err != nil {
 		t.Fatal(result.err)
 	}

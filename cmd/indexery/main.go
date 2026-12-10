@@ -64,7 +64,14 @@ func run(args []string, stdout, stderr io.Writer) error {
 		}
 	})
 	if searchRequested {
-		return search.Search(c.Index.Database, *query, func(path string) error { _, err := fmt.Fprintln(stdout, path); return err })
+		return search.SearchResults(c.Index.Database, *query, func(result search.Result) error {
+			if result.Offline {
+				_, err := fmt.Fprintln(stdout, result.Path+"\t[offline]")
+				return err
+			}
+			_, err := fmt.Fprintln(stdout, result.Path)
+			return err
+		})
 	}
 	if c.Index.CacheMB > 0 {
 		fmt.Fprintln(stderr, "warning: cache_mb is reserved; LMDB caching is currently managed by the OS")
@@ -86,17 +93,14 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	defer env.Close()
-	index, err := indexer.New(env, c, !*once)
-	if err != nil {
-		return err
-	}
-	defer index.Close()
+	index := indexer.New(env, c)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if *once {
 		err = index.Scan(ctx)
 	} else {
-		err = index.Run(ctx)
+		err = index.Run(ctx, func() (*config.Config, error) { return config.Reload(*path) },
+			func(err error) { fmt.Fprintln(stderr, "indexery:", err) })
 	}
 	if err != nil {
 		return err
