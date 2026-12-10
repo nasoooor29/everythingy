@@ -47,6 +47,10 @@ go build -o bin/indexery ./cmd/indexery
 ./bin/indexery -once -config "$PWD/config.example.yaml"
 # Search indexed filenames (case-insensitive):
 ./bin/indexery -search config
+# Filter by extension and sort filenames in reverse order:
+./bin/indexery -search config -ext yaml -sort name -reverse
+# Inspect the last committed state and entry count for each configured volume:
+./bin/indexery -status
 go test ./...
 ```
 
@@ -103,6 +107,12 @@ search appends an `[offline]` marker to matching paths. Reconnection triggers a
 scan. The daemon remembers previously mounted roots, and `skip_if_unmounted`
 requires a mount even on the first scan.
 
+Full scans print start, periodic progress, and completion messages with entry
+counts. `-status` reads the last committed state and count for each configured
+root, including directories. It does not show an in-progress transaction;
+overlapping roots count their shared entries separately. An older database may
+show `unknown` for a root until its next scan records its status.
+
 `cross_mounts: false` excludes nested mount points. The index includes symlink
 paths without traversing their targets. The database, lock file, and search
 snapshot files are excluded from indexing and event processing.
@@ -143,5 +153,9 @@ first query and refreshes it when the index changes. Snapshot preparation scans
 LMDB once; subsequent searches stream the snapshot with bounded buffers instead
 of mapping the whole database. The snapshot occupies extra disk space and Linux
 may cache its pages outside the process RSS. Each search is still a linear scan,
-and a refresh is needed after index changes. Search output follows index order;
-sorting and an accelerated search index remain future work.
+and a refresh is needed after index changes. Search results default to path
+order; `-sort name` and `-sort extension` select other orders, and `-reverse`
+reverses the order. `-ext` filters extensions case-insensitively, with or
+without the leading dot. Sorting and deduplication hold matching paths in memory,
+so broad searches can use substantial memory. An accelerated search index remains
+future work.
