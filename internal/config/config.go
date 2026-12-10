@@ -18,19 +18,19 @@ type Config struct {
 
 type Index struct {
 	Database string `yaml:"database"`
-	CacheMB  int    `yaml:"cache_mb"`
+	CacheMB  int    `yaml:"cache_mb,omitempty"`
 }
 
 type Volume struct {
 	Path            string        `yaml:"path"`
 	Filesystem      string        `yaml:"filesystem"`
-	Scanner         string        `yaml:"scanner"`
-	Monitor         string        `yaml:"monitor"`
-	CrossMounts     bool          `yaml:"cross_mounts"`
-	Exclude         []string      `yaml:"exclude"`
-	Interval        time.Duration `yaml:"interval"`
-	Workers         int           `yaml:"workers"`
-	SkipIfUnmounted bool          `yaml:"skip_if_unmounted"`
+	Scanner         string        `yaml:"scanner,omitempty"`
+	Monitor         string        `yaml:"monitor,omitempty"`
+	CrossMounts     bool          `yaml:"cross_mounts,omitempty"`
+	Exclude         []string      `yaml:"exclude,omitempty"`
+	Interval        time.Duration `yaml:"interval,omitempty"`
+	Workers         int           `yaml:"workers,omitempty"`
+	SkipIfUnmounted bool          `yaml:"skip_if_unmounted,omitempty"`
 }
 
 // Load creates a missing config, then validates it without requiring mounted drives.
@@ -70,6 +70,29 @@ func Load(path string) (*Config, error) {
 }
 
 func createDefault(path string) error {
+	volumes, err := DetectVolumes()
+	if err != nil {
+		return fmt.Errorf("detect volumes: %w", err)
+	}
+	// Let the loader supply defaults instead of repeating them in the file.
+	for i := range volumes {
+		if volumes[i].Scanner == "auto" {
+			volumes[i].Scanner = ""
+		}
+		if volumes[i].Monitor == "fanotify" {
+			volumes[i].Monitor = ""
+		}
+		if volumes[i].Workers == 1 {
+			volumes[i].Workers = 0
+		}
+	}
+	data, err := yaml.Marshal(Config{
+		Index:   Index{Database: "~/.local/share/indexery/index.db"},
+		Volumes: volumes,
+	})
+	if err != nil {
+		return err
+	}
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return err
 	}
@@ -81,34 +104,13 @@ func createDefault(path string) error {
 	if err != nil {
 		return err
 	}
-	_, writeErr := io.WriteString(f, defaultConfig)
+	_, writeErr := f.Write(data)
 	closeErr := f.Close()
 	if writeErr != nil {
 		return writeErr
 	}
 	return closeErr
 }
-
-const defaultConfig = `# Add your mounted drives as additional volumes.
-index:
-  database: ~/.local/share/indexery/index.db
-  cache_mb: 0
-
-volumes:
-  - path: /
-    # Filesystem is detected automatically.
-    scanner: auto
-    monitor: fanotify
-    cross_mounts: false
-    exclude:
-      - /proc
-      - /sys
-      - /dev
-      - /run
-      - /tmp
-      - /mnt
-      - /media
-`
 
 func (c *Config) validate() error {
 	var err error

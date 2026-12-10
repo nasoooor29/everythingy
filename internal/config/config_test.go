@@ -41,7 +41,7 @@ func TestLoadCreatesMissingConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(c.Volumes) != 1 || c.Volumes[0].Path != "/" || c.Volumes[0].Scanner != "auto" || c.Volumes[0].Monitor != "fanotify" || len(c.Volumes[0].Exclude) != 7 {
+	if len(c.Volumes) < 1 || c.Volumes[0].Path != "/" || c.Volumes[0].Filesystem == "" || c.Volumes[0].Scanner != "auto" || c.Volumes[0].Monitor != "fanotify" || len(c.Volumes[0].Exclude) != 7 {
 		t.Fatalf("unexpected generated volumes: %+v", c.Volumes)
 	}
 	if c.Index.Database != filepath.Join(home, ".local/share/indexery/index.db") {
@@ -53,6 +53,20 @@ func TestLoadCreatesMissingConfig(t *testing.T) {
 	}
 	if info.Mode().Perm() != 0600 {
 		t.Fatalf("config permissions: %v", info.Mode())
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{"cache_mb:", "scanner:", "monitor:", "workers:", "cross_mounts:", "interval:", "exclude: []", "skip_if_unmounted: false"} {
+		if strings.Contains(string(data), field) {
+			t.Errorf("generated config contains default field %q", field)
+		}
+	}
+	for _, v := range c.Volumes {
+		if v.Scanner != "auto" || v.Monitor != "fanotify" || v.Workers != 1 || v.CrossMounts || v.SkipIfUnmounted != (v.Path != "/") {
+			t.Errorf("generated config changed effective settings: %+v", v)
+		}
 	}
 }
 
