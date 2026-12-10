@@ -12,7 +12,7 @@ updates, and performance requirements are complete and validated.
 
 ## Requirements
 
-- Search partial filenames, including text anywhere within a name.
+- Search for text anywhere in a filename or full path.
 - Sort search results quickly by filename or full path.
 - Update the index from filesystem events.
 - Index at least **5 million files in under 4 seconds**, using **less than
@@ -32,9 +32,9 @@ performance targets.
 ## Status
 
 The Linux CLI scans configured volumes into LMDB and reconciles them after
-filesystem notifications or scheduled intervals. Filename substring search is
-available from the CLI. The performance figures above remain requirements,
-not measured results.
+filesystem notifications or scheduled intervals. Filename and full-path
+substring search are available from the CLI. The performance figures above
+remain requirements, not measured results.
 
 ## Build and run
 
@@ -45,8 +45,10 @@ go build -o bin/indexery ./cmd/indexery
 ./bin/indexery -config "$PWD/config.example.yaml"
 # Or scan once and exit:
 ./bin/indexery -once -config "$PWD/config.example.yaml"
-# Search indexed filenames (case-insensitive):
+# Search indexed filenames by default (case-insensitive):
 ./bin/indexery -search config
+# Search full paths, including directory names (case-insensitive):
+./bin/indexery -search 'projects/config' -search-by path
 # Filter by extension and sort filenames in reverse order:
 ./bin/indexery -search config -ext yaml -sort name -reverse
 # Inspect the last committed state and entry count for each configured volume:
@@ -153,8 +155,9 @@ first query and refreshes it when the index changes. Snapshot preparation scans
 LMDB once; subsequent searches stream the snapshot with bounded buffers instead
 of mapping the whole database. The snapshot occupies extra disk space and Linux
 may cache its pages outside the process RSS. Each search is still a linear scan,
-and a refresh is needed after index changes. Search results default to path
-order; `-sort name` and `-sort extension` select other orders, and `-reverse`
+and a refresh is needed after index changes. Use `-search-by name` (the default)
+to match filenames or `-search-by path` to match full paths. Search results
+default to path order; `-sort name` and `-sort extension` select other orders, and `-reverse`
 reverses the order. `-ext` filters extensions case-insensitively, with or
 without the leading dot. Sorting and deduplication hold matching paths in memory,
 so broad searches can use substantial memory. An accelerated search index remains

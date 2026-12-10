@@ -156,6 +156,8 @@ func TestSearchSortFilterAndOverlappingRoots(t *testing.T) {
 		args []string
 		want string
 	}{
+		{[]string{"-search", "SUB/B", "-search-by", "name"}, ""},
+		{[]string{"-search", "SUB/B", "-search-by", "path", "-ext", "txt", "-sort", "name"}, filepath.Join(sub, "b.txt") + "\n"},
 		{[]string{"-ext", "txt", "-sort", "name"}, filepath.Join(root, "a.TXT") + "\n" + filepath.Join(sub, "b.txt") + "\n"},
 		{[]string{"-ext", ".txt", "-sort", "path", "-reverse"}, filepath.Join(sub, "b.txt") + "\n" + filepath.Join(root, "a.TXT") + "\n"},
 		{[]string{"-search", ".", "-sort", "extension"}, filepath.Join(root, "z.go") + "\n" + filepath.Join(root, "a.TXT") + "\n" + filepath.Join(sub, "b.txt") + "\n"},

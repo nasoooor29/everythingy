@@ -28,7 +28,8 @@ func main() {
 func run(args []string, stdout, stderr io.Writer) error {
 	flags := flag.NewFlagSet("indexery", flag.ContinueOnError)
 	flags.SetOutput(stderr)
-	query := flags.String("search", "", "search filenames containing text")
+	query := flags.String("search", "", "search for text (case-insensitive)")
+	searchBy := flags.String("search-by", "name", "match search text against name or path")
 	sortBy := flags.String("sort", "path", "sort search results by path, name, or extension")
 	reverse := flags.Bool("reverse", false, "reverse search result order")
 	extension := flags.String("ext", "", "filter by file extension (for example .txt)")
@@ -97,12 +98,15 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return nil
 	}
 	if searchRequested {
+		if *searchBy != "name" && *searchBy != "path" {
+			return fmt.Errorf("invalid search field %q (use name or path)", *searchBy)
+		}
 		if *sortBy != "path" && *sortBy != "name" && *sortBy != "extension" {
 			return fmt.Errorf("invalid sort field %q (use path, name, or extension)", *sortBy)
 		}
 		ext := strings.ToLower(strings.TrimPrefix(*extension, "."))
 		results := make(map[string]search.Result)
-		if err := search.SearchResults(c.Index.Database, *query, func(result search.Result) error {
+		if err := search.SearchResults(c.Index.Database, *query, *searchBy == "path", func(result search.Result) error {
 			if ext != "" && strings.ToLower(strings.TrimPrefix(filepath.Ext(result.Path), ".")) != ext {
 				return nil
 			}

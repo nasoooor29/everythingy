@@ -23,7 +23,7 @@ const suffix = "-search"
 // Search streams filename matches from a snapshot of the current LMDB transaction.
 // The callback may return an error to stop the search.
 func Search(database, query string, visit func(string) error) error {
-	return SearchResults(database, query, func(result Result) error { return visit(result.Path) })
+	return SearchResults(database, query, false, func(result Result) error { return visit(result.Path) })
 }
 
 type Result struct {
@@ -32,7 +32,7 @@ type Result struct {
 }
 
 // SearchResults includes the indexed volume's availability with each result.
-func SearchResults(database, query string, visit func(Result) error) error {
+func SearchResults(database, query string, fullPath bool, visit func(Result) error) error {
 	info, err := os.Stat(database)
 	if err != nil {
 		return err
@@ -105,11 +105,14 @@ func SearchResults(database, query string, visit func(Result) error) error {
 			if _, err = io.ReadFull(reader, data); err != nil {
 				return fmt.Errorf("read search snapshot: %w", err)
 			}
-			base := data[bytes.LastIndexByte(data, '/')+1:]
-			if len(base) == 0 {
-				base = data
+			match := data
+			if !fullPath {
+				base := data[bytes.LastIndexByte(data, '/')+1:]
+				if len(base) > 0 {
+					match = base
+				}
 			}
-			if strings.Contains(strings.ToLower(string(base)), query) {
+			if strings.Contains(strings.ToLower(string(match)), query) {
 				if err = visit(Result{Path: string(data), Offline: record&1 != 0}); err != nil {
 					return err
 				}
