@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -370,5 +371,54 @@ func TestSearchArtifactsDoNotScheduleWork(t *testing.T) {
 	}
 	if v.nextScan != deadline || after.LastTxnID != info.LastTxnID {
 		t.Fatal("search snapshot caused index work")
+	}
+}
+
+func TestRunContinuesAfterUnsupportedScanner(t *testing.T) {
+	dir := t.TempDir()
+	unsupported := createDir(t, filepath.Join(dir, "unsupported"))
+	supported := createDir(t, filepath.Join(dir, "supported"))
+	file := createFile(t, filepath.Join(supported, "file"))
+	db := filepath.Join(dir, "index.db")
+	env := openIndex(t, db)
+	cfg := &config.Config{Index: config.Index{Database: db}, Volumes: []config.Volume{
+		{Path: unsupported, Scanner: "mft"},
+		{Path: supported, Scanner: "auto", Monitor: "scheduled"},
+	}}
+	idx := New(env, cfg)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	reported := make(chan error, 1)
+	go func() {
+		done <- idx.Run(ctx, nil, func(err error) {
+			select {
+			case reported <- err:
+			default:
+			}
+		})
+	}()
+	defer func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}()
+	select {
+	case err := <-reported:
+		if !strings.Contains(err.Error(), unsupported+": mft scanner is not implemented") {
+			t.Fatalf("unexpected error: %v", err)
+		}
+	case err := <-done:
+		done <- err
+		t.Fatalf("daemon exited early: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("scanner error was not reported")
+	}
+	waitFor(t, func() bool { return hasPath(paths(t, env), file) })
+	select {
+	case err := <-done:
+		done <- err
+		t.Fatalf("daemon exited early: %v", err)
+	default:
 	}
 }

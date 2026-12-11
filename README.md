@@ -59,14 +59,12 @@ Commands are `search [query]`, `index`, `daemon`, `status`, and `config generate
 An omitted search query matches all indexed paths. `--config` selects a config
 file for any command; `config generate --path` is an alternative for generation.
 Generation creates a missing file and preserves an existing one. Running
-`indexery` without a command still starts the daemon. Cobra also provides `help`
+`indexery` without a command also starts the daemon. Cobra also provides `help`
 and shell `completion` commands. Use `indexery <command> --help` for details.
 
-Existing single-dash flags remain supported for scripts: `-once` maps to
-`index`, `-search QUERY` to `search QUERY`, `-status` to `status`, and no
-operation flag starts the daemon. Existing `-config`, `-search-by`, `-sort`,
-`-reverse`, and `-ext` options continue to work in that legacy form. New
-commands use double-dash options.
+The old single-dash interface has been removed. Update scripts to use `index`,
+`search QUERY`, `status`, or the root command and double-dash options such as
+`--config` and `--search-by`.
 
 Write your own config using [config.example.yaml](config.example.yaml) as a
 reference. Without `--config`, the CLI reads

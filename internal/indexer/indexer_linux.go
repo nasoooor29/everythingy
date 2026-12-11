@@ -251,7 +251,7 @@ func (i *Indexer) checkVolume(ctx context.Context, v *volume, mounts config.Moun
 		return nil
 	}
 	if v.Scanner == "mft" {
-		return fmt.Errorf("%s: mft scanner is not implemented", v.Path)
+		return &traversalError{path: v.Path, err: errors.New("mft scanner is not implemented")}
 	}
 	v.dbAlias = databaseAlias(i.config.Index.Database, v.Path)
 	v.closeWatch()
