@@ -29,6 +29,7 @@ type Indexer struct {
 	config   *config.Config
 	volumes  []*volume
 	Progress func(path string, count int, done bool)
+	Warning  func(error)
 }
 
 type volume struct {
@@ -361,6 +362,7 @@ func (i *Indexer) applyEvents(ctx context.Context, v *volume, mounts config.Moun
 		}
 		reconciled := make(map[string]bool)
 		staleTrees := make(map[string]bool)
+		skipped := make(map[string]bool)
 		for _, path := range paths {
 			if err := ctx.Err(); err != nil {
 				return err
@@ -398,7 +400,7 @@ func (i *Indexer) applyEvents(ctx context.Context, v *volume, mounts config.Moun
 				reconciled[path] = true
 			}
 			if directory {
-				if err := i.scanTree(ctx, tx, db, v, mounts, root, path, generation, nil); err != nil {
+				if err := i.scanTree(ctx, tx, db, v, mounts, root, path, generation, nil, skipped); err != nil {
 					return err
 				}
 				continue
@@ -416,6 +418,9 @@ func (i *Indexer) applyEvents(ctx context.Context, v *volume, mounts config.Moun
 		if len(staleTrees) != 0 {
 			affected := func(path string) bool {
 				for path != v.Path && inside(path, v.Path) {
+					if skipped[path] {
+						return false
+					}
 					if staleTrees[path] {
 						return true
 					}
@@ -461,14 +466,25 @@ func (i *Indexer) reconcile(ctx context.Context, v *volume, mounts config.Mounts
 	// Publish the scan and the deletion of old paths together.
 	err = i.update(func(tx *lmdb.Txn, db lmdb.DBI) error {
 		count = 0
+		skipped := make(map[string]bool)
 		var generation [16]byte
 		if _, err := rand.Read(generation[:]); err != nil {
 			return err
 		}
-		if err := i.scanTree(ctx, tx, db, v, mounts, root, v.Path, generation, &count); err != nil {
+		if err := i.scanTree(ctx, tx, db, v, mounts, root, v.Path, generation, &count, skipped); err != nil {
 			return err
 		}
-		if err := removeStale(tx, db, v.root, generation, nil); err != nil {
+		if err := removeStale(tx, db, v.root, generation, func(path string) bool {
+			for current := path; inside(current, v.Path); current = filepath.Dir(current) {
+				if skipped[current] {
+					return false
+				}
+				if current == v.Path {
+					break
+				}
+			}
+			return true
+		}); err != nil {
 			return err
 		}
 		if mountID != "" {

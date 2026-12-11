@@ -99,8 +99,8 @@ and invalid values.
 The Linux `fanotify` setting uses recursive inotify watches to update files and
 directory trees as they change. Full scans run at startup, on each volume's own
 interval, and after watch loss or queue overflow. They also recover changes
-missed by the watcher. Failed scans keep the previous records and the daemon
-retries traversal and watch errors.
+missed by the watcher. Unreadable directories are reported and skipped; their previous records are retained.
+Other failed scans keep the previous records, and the daemon retries traversal and watch errors.
 
 The daemon reloads edits to its configuration file and purges records for
 removed roots. An invalid edit leaves the active settings in effect. Restart

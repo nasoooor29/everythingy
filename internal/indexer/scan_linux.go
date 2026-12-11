@@ -2,6 +2,7 @@ package indexer
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -27,7 +28,7 @@ type result struct {
 	err   error
 }
 
-func (i *Indexer) scanTree(ctx context.Context, tx *lmdb.Txn, db lmdb.DBI, v *volume, mounts config.Mounts, root *os.Root, start string, generation [16]byte, count *int) error {
+func (i *Indexer) scanTree(ctx context.Context, tx *lmdb.Txn, db lmdb.DBI, v *volume, mounts config.Mounts, root *os.Root, start string, generation [16]byte, count *int, skipped map[string]bool) error {
 	jobs := make(chan string)
 	results := make(chan result, max(1, v.Workers))
 	var workers sync.WaitGroup
@@ -63,6 +64,14 @@ func (i *Indexer) scanTree(ctx context.Context, tx *lmdb.Txn, db lmdb.DBI, v *vo
 		case r := <-results:
 			active--
 			if r.err != nil {
+				var traversal *traversalError
+				if errors.As(r.err, &traversal) && !traversal.watching && errors.Is(r.err, os.ErrPermission) && traversal.path != v.Path {
+					skipped[traversal.path] = true
+					if i.Warning != nil {
+						i.Warning(r.err)
+					}
+					continue
+				}
 				return r.err
 			}
 			queue = append(queue, r.dirs...)

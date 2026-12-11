@@ -174,6 +174,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 	}
 	defer env.Close()
 	index := indexer.New(env, c)
+	index.Warning = func(err error) { fmt.Fprintf(stderr, "indexery: skipping directory: %v\n", err) }
 	index.Progress = func(path string, count int, done bool) {
 		if done {
 			fmt.Fprintf(stdout, "scan complete %s: %d entries\n", path, count)

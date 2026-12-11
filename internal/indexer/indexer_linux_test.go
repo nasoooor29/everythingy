@@ -281,3 +281,46 @@ func TestSearchSnapshotFilesExcluded(t *testing.T) {
 		t.Fatalf("unexpected paths: %v", result.paths)
 	}
 }
+
+func TestScanSkipsUnreadableDirectory(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can read protected directories")
+	}
+	dir := t.TempDir()
+	root := filepath.Join(dir, "root")
+	protected := filepath.Join(root, "protected")
+	if err := os.MkdirAll(protected, 0700); err != nil {
+		t.Fatal(err)
+	}
+	old := filepath.Join(protected, "old")
+	if err := os.WriteFile(old, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	db := filepath.Join(dir, "index.db")
+	env, err := store.Open(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer env.Close()
+	idx := New(env, &config.Config{Index: config.Index{Database: db}, Volumes: []config.Volume{{Path: root}}})
+	if err := idx.Scan(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(protected, 0000); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(protected, 0700)
+	fresh := filepath.Join(root, "fresh")
+	if err := os.WriteFile(fresh, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	var warnings []error
+	idx.Warning = func(err error) { warnings = append(warnings, err) }
+	if err := idx.Scan(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	got := paths(t, env)
+	if !hasPath(got, old) || !hasPath(got, fresh) || len(warnings) != 1 {
+		t.Fatalf("paths %v, warnings %v", got, warnings)
+	}
+}
