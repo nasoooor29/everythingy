@@ -172,3 +172,55 @@ func TestSearchSortFilterAndOverlappingRoots(t *testing.T) {
 		}
 	}
 }
+
+func TestCobraCommands(t *testing.T) {
+	dir := t.TempDir()
+	root := filepath.Join(dir, "files")
+	if err := os.Mkdir(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(root, "Example.TXT")
+	if err := os.WriteFile(file, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "config.yaml")
+	input := fmt.Sprintf("index:\n  database: %q\nvolumes:\n  - path: %q\n", filepath.Join(dir, "index.db"), root)
+	if err := os.WriteFile(path, []byte(input), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := run([]string{"index", "--config", path}, &out, &out); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if err := run([]string{"search", "example", "--ext", "txt", "--sort", "name", "--reverse", "--config", path}, &out, &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.String() != file+"\n" {
+		t.Fatalf("search: %q", out.String())
+	}
+	out.Reset()
+	if err := run([]string{"status", "--config", path}, &out, &out); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "status=online entries=2") {
+		t.Fatalf("status: %q", out.String())
+	}
+	out.Reset()
+	if err := run([]string{"config", "generate", "--path", path}, &out, &out); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != input {
+		t.Fatal("generate changed existing config")
+	}
+	if err := run([]string{"search", "--sort", "invalid", "--config", path}, &out, &out); err == nil {
+		t.Fatal("expected invalid sort error")
+	}
+	if err := run([]string{"index", "extra"}, &out, &out); err == nil {
+		t.Fatal("expected argument error")
+	}
+}

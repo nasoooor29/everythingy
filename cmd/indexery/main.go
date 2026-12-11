@@ -16,6 +16,7 @@ import (
 	"github.com/nasoooor29/everythingy/internal/indexer"
 	"github.com/nasoooor29/everythingy/internal/search"
 	"github.com/nasoooor29/everythingy/internal/store"
+	"github.com/spf13/cobra"
 )
 
 func main() {
@@ -26,6 +27,84 @@ func main() {
 }
 
 func run(args []string, stdout, stderr io.Writer) error {
+	// Preserve the original single-dash interface for existing scripts.
+	if len(args) > 0 && strings.HasPrefix(args[0], "-") && !strings.HasPrefix(args[0], "--") && args[0] != "-h" {
+		return runLegacy(args, stdout, stderr)
+	}
+	var path string
+	root := &cobra.Command{Use: "indexery", Short: "Index and search files", SilenceUsage: true, SilenceErrors: true, Args: cobra.NoArgs}
+	root.SetOut(stdout)
+	root.SetErr(stderr)
+	root.SetArgs(args)
+	root.PersistentFlags().StringVar(&path, "config", "", "YAML config path")
+	legacyArgs := func() []string {
+		if path != "" {
+			return []string{"-config", path}
+		}
+		return nil
+	}
+	root.RunE = func(cmd *cobra.Command, args []string) error { return runLegacy(legacyArgs(), stdout, stderr) }
+	root.AddCommand(&cobra.Command{Use: "daemon", Short: "Index and monitor configured volumes", Args: cobra.NoArgs, RunE: root.RunE})
+	root.AddCommand(&cobra.Command{Use: "index", Short: "Scan configured volumes once", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+		return runLegacy(append(legacyArgs(), "-once"), stdout, stderr)
+	}})
+	root.AddCommand(&cobra.Command{Use: "status", Short: "Show the last committed volume status", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+		return runLegacy(append(legacyArgs(), "-status"), stdout, stderr)
+	}})
+	var searchBy, sortBy, ext string
+	var reverse bool
+	searchCmd := &cobra.Command{Use: "search [query]", Short: "Search indexed files", Args: cobra.MaximumNArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		query := ""
+		if len(args) != 0 {
+			query = args[0]
+		}
+		legacy := append(legacyArgs(), "-search", query, "-search-by", searchBy, "-sort", sortBy, "-ext", ext)
+		if reverse {
+			legacy = append(legacy, "-reverse")
+		}
+		return runLegacy(legacy, stdout, stderr)
+	}}
+	searchCmd.Flags().StringVar(&searchBy, "search-by", "name", "match name or path")
+	searchCmd.Flags().StringVar(&sortBy, "sort", "path", "sort by path, name, or extension")
+	searchCmd.Flags().BoolVar(&reverse, "reverse", false, "reverse result order")
+	searchCmd.Flags().StringVar(&ext, "ext", "", "filter by file extension")
+	root.AddCommand(searchCmd)
+	configCmd := &cobra.Command{Use: "config", Short: "Manage configuration"}
+	var generatePath string
+	generate := &cobra.Command{Use: "generate", Short: "Create a config if it does not exist", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+		if generatePath != "" && path != "" {
+			return fmt.Errorf("--path and --config cannot be combined")
+		}
+		if generatePath != "" {
+			path = generatePath
+		}
+		if path == "" {
+			dir, err := os.UserConfigDir()
+			if err != nil {
+				return err
+			}
+			path = filepath.Join(dir, "indexery", "config.yaml")
+		}
+		if !filepath.IsAbs(path) && !strings.HasPrefix(path, "~") {
+			var err error
+			path, err = filepath.Abs(path)
+			if err != nil {
+				return err
+			}
+		}
+		if _, err := config.Load(path); err != nil {
+			return err
+		}
+		_, err := fmt.Fprintln(stdout, path)
+		return err
+	}}
+	generate.Flags().StringVar(&generatePath, "path", "", "config file path")
+	configCmd.AddCommand(generate)
+	root.AddCommand(configCmd)
+	return root.Execute()
+}
+
+func runLegacy(args []string, stdout, stderr io.Writer) error {
 	flags := flag.NewFlagSet("indexery", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	query := flags.String("search", "", "search for text (case-insensitive)")

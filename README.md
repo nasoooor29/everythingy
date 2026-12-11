@@ -42,25 +42,37 @@ Install Go and a C compiler (LMDB is bundled with its Go binding and uses cgo).
 
 ```sh
 go build -o bin/indexery ./cmd/indexery
-./bin/indexery -config "$PWD/config.example.yaml"
-# Or scan once and exit:
-./bin/indexery -once -config "$PWD/config.example.yaml"
-# Search indexed filenames by default (case-insensitive):
-./bin/indexery -search config
-# Search full paths, including directory names (case-insensitive):
-./bin/indexery -search 'projects/config' -search-by path
-# Filter by extension and sort filenames in reverse order:
-./bin/indexery -search config -ext yaml -sort name -reverse
-# Inspect the last committed state and entry count for each configured volume:
-./bin/indexery -status
+# Scan once, or run continuously and monitor changes:
+./bin/indexery index --config "$PWD/config.example.yaml"
+./bin/indexery daemon --config "$PWD/config.example.yaml"
+# Search filenames or paths, optionally filtering and sorting:
+./bin/indexery search config
+./bin/indexery search 'projects/config' --search-by path
+./bin/indexery search config --ext yaml --sort name --reverse
+./bin/indexery status
+./bin/indexery config generate --path ./config.yaml
+./bin/indexery --help
 go test ./...
 ```
 
+Commands are `search [query]`, `index`, `daemon`, `status`, and `config generate`.
+An omitted search query matches all indexed paths. `--config` selects a config
+file for any command; `config generate --path` is an alternative for generation.
+Generation creates a missing file and preserves an existing one. Running
+`indexery` without a command still starts the daemon. Cobra also provides `help`
+and shell `completion` commands. Use `indexery <command> --help` for details.
+
+Existing single-dash flags remain supported for scripts: `-once` maps to
+`index`, `-search QUERY` to `search QUERY`, `-status` to `status`, and no
+operation flag starts the daemon. Existing `-config`, `-search-by`, `-sort`,
+`-reverse`, and `-ext` options continue to work in that legacy form. New
+commands use double-dash options.
+
 Write your own config using [config.example.yaml](config.example.yaml) as a
-reference. Without `-config`, the CLI reads
+reference. Without `--config`, the CLI reads
 `$XDG_CONFIG_HOME/indexery/config.yaml`, or `~/.config/indexery/config.yaml`.
 A missing config is created automatically at the default location or the path
-passed to `-config`, including its parent directories. It is filled from Linux
+passed to `--config`, including its parent directories. It is filled from Linux
 mount information with `/`, mounted block-backed storage (including Btrfs
 subvolumes), and network shares such as CIFS and NFS, with their filesystem names.
 Virtual filesystems, container overlays other than `/`, and loop-device images
@@ -110,7 +122,7 @@ scan. The daemon remembers previously mounted roots, and `skip_if_unmounted`
 requires a mount even on the first scan.
 
 Full scans print start, periodic progress, and completion messages with entry
-counts. `-status` reads the last committed state and count for each configured
+counts. `status` reads the last committed state and count for each configured
 root, including directories. It does not show an in-progress transaction;
 overlapping roots count their shared entries separately. An older database may
 show `unknown` for a root until its next scan records its status.
@@ -155,10 +167,10 @@ first query and refreshes it when the index changes. Snapshot preparation scans
 LMDB once; subsequent searches stream the snapshot with bounded buffers instead
 of mapping the whole database. The snapshot occupies extra disk space and Linux
 may cache its pages outside the process RSS. Each search is still a linear scan,
-and a refresh is needed after index changes. Use `-search-by name` (the default)
-to match filenames or `-search-by path` to match full paths. Search results
-default to path order; `-sort name` and `-sort extension` select other orders, and `-reverse`
-reverses the order. `-ext` filters extensions case-insensitively, with or
+and a refresh is needed after index changes. Use `--search-by name` (the default)
+to match filenames or `--search-by path` to match full paths. Search results
+default to path order; `--sort name` and `--sort extension` select other orders, and `--reverse`
+reverses the order. `--ext` filters extensions case-insensitively, with or
 without the leading dot. Sorting and deduplication hold matching paths in memory,
 so broad searches can use substantial memory. An accelerated search index remains
 future work.
